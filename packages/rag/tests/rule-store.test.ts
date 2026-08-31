@@ -8,8 +8,8 @@ let store: RuleStore | undefined;
 
 afterEach(() => store?.close());
 
-describe("FTS rule search", () => {
-  it("filters by game and ranks matching chunks", () => {
+describe("Rule bundle storage", () => {
+  it("lists every chunk for one game in source order", () => {
     store = new RuleStore(":memory:");
     const source: RulesSource = {
       id: "rules-a",
@@ -45,9 +45,12 @@ describe("FTS rule search", () => {
       },
     ]);
 
-    const results = store.searchRules("sample", "place worker", 5);
+    const results = store.listChunks("sample");
 
-    expect(results.map((result) => result.id)).toEqual(["chunk-worker"]);
+    expect(results.map((result) => result.id)).toEqual([
+      "chunk-worker",
+      "chunk-cards",
+    ]);
     expect(store.status("sample")).toMatchObject({
       sourceCount: 1,
       chunkCount: 2,
@@ -55,8 +58,8 @@ describe("FTS rule search", () => {
     });
   });
 
-  it("returns no results for punctuation-only queries", () => {
+  it("returns an empty bundle for an unknown game", () => {
     store = new RuleStore(":memory:");
-    expect(store.searchRules("sample", "?!", 5)).toEqual([]);
+    expect(store.listChunks("sample")).toEqual([]);
   });
 });

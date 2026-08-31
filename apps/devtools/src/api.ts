@@ -1,15 +1,16 @@
 import type {
   CoachAskRequest,
   CoachAskResponse,
+  CoachConversation,
   PublicLLMSettings,
 } from "@bga-ai-coach/protocol";
 
 import type {
+  CaptureStatus,
   EventsResponse,
   ModsResponse,
   ReplayFrame,
   RulesResponse,
-  SearchResponse,
   ServerStatus,
   SessionsResponse,
 } from "./types";
@@ -28,20 +29,25 @@ export const api = {
   discoverRules: (
     identity: NonNullable<ServerStatus["latestContext"]>["identity"],
   ) => request("/api/rules/discover", { method: "POST", body: { identity } }),
-  searchRules: (gameSlug: string, query: string) =>
-    request<SearchResponse>("/api/rules/search", {
-      method: "POST",
-      body: { gameSlug, query, topK: 8 },
-    }),
+  coachConversation: (id: string) =>
+    request<CoachConversation>(
+      `/api/coach/conversations/${encodeURIComponent(id)}`,
+    ),
   askCoach: (body: CoachAskRequest) =>
     request<CoachAskResponse>("/api/coach/ask", { method: "POST", body }),
   captureStart: () =>
-    request("/api/capture/start", { method: "POST", body: {} }),
-  captureStop: () => request("/api/capture/stop", { method: "POST" }),
+    request<CaptureStatus>("/api/capture/start", {
+      method: "POST",
+      body: {},
+    }),
+  captureStop: () =>
+    request<CaptureStatus>("/api/capture/stop", { method: "POST" }),
   captureExport: () =>
-    request<{ sessionDirectory?: string; message: string }>(
-      "/api/capture/export",
-    ),
+    request<{
+      sessionDirectory?: string;
+      sessionDirectories: string[];
+      message: string;
+    }>("/api/capture/export"),
   sessions: () => request<SessionsResponse>("/api/capture/sessions"),
   replayLoad: (gameSlug: string, sessionId: string) =>
     request<{ frame: ReplayFrame }>("/api/replay/load", {

@@ -4,8 +4,8 @@
 
 BGA AI Coach is a local-first, open-source **rules tutor and learning assistant** for
 [Board Game Arena](https://boardgamearena.com/). It observes only what the current browser page
-can already show, builds a searchable local rules index, and offers rules explanations, state
-summaries, and gentle beginner hints.
+can already show, builds a local rule bundle, and offers persistent conversations for rules
+explanations, state summaries, and gentle beginner hints.
 
 The first enhanced game is **Lost Ruins of Arnak / 阿纳克神庙**, while Generic Mode is designed
 to remain useful for any BGA game without a dedicated integration.
@@ -66,7 +66,8 @@ BGA Browser Page
 BGA AI Coach Local Server (127.0.0.1:43127)
       |
       +-- Generic Game Context
-      +-- Rule Discovery + SQLite FTS5
+      +-- Rule Discovery + Full Rule Bundles
+      +-- SQLite Coach Conversations
       +-- Visibility Filter
       +-- OpenAI-compatible LLM Provider
       +-- Opt-in Session Capture
@@ -132,7 +133,8 @@ Every recognized game starts in Generic Mode, even when no Mod exists. It can:
 - inspect bounded visible page text and visible actions;
 - keep a redacted recent-event timeline;
 - discover and index an available BGA Game Help, wiki, or supplied rules source;
-- search rules with SQLite FTS5/BM25;
+- supply the complete normalized rule bundle as a stable prompt prefix;
+- persist table-scoped Coach conversations in local SQLite;
 - answer rules questions and summarize safe visible context.
 
 If discovery cannot verify a usable page, the UI says **No rule source found.** A future release will
@@ -159,8 +161,10 @@ fields.
 
 ## Developer Capture
 
-Raw capture is **off by default**. In DevTools, open **Capture**, choose **Start Capture**, play
-normally, then choose **Stop**. The server writes:
+Raw capture is **off by default**. In DevTools, open **Capture** and choose **Start** to arm capture
+for every open or subsequently opened BGA table. Play normally, then choose **Stop** to complete all
+table sessions. Non-table BGA pages are ignored, and each `gameSlug + tableId` is written to its own
+session directory:
 
 ```text
 sessions/<gameSlug>/<session-id>/
@@ -174,7 +178,8 @@ sessions/<gameSlug>/<session-id>/
 
 Where possible, DOM observations contain both the previous and current visible field map, plus a
 `changedVisibleFields` diff. Captures can contain personal or table data. Review and redact them
-before sharing or committing.
+before sharing or committing. Developer Capture records structured page and network observations;
+it does not produce screen-recording video.
 
 ## Replay
 

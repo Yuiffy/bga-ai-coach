@@ -31,11 +31,19 @@ export interface CaptureManifest {
 
 export interface CaptureStatus {
   active: boolean;
-  sessionId?: string;
-  gameSlug?: string;
-  directory?: string;
   eventCount: number;
+  sessionCount: number;
+  sessions: CaptureSessionStatus[];
   startedAt?: number;
+  stoppedAt?: number;
+}
+
+export interface CaptureSessionStatus {
+  sessionId: string;
+  identity: GameIdentity;
+  directory: string;
+  eventCount: number;
+  startedAt: number;
 }
 
 interface ActiveCapture {
@@ -45,9 +53,14 @@ interface ActiveCapture {
   queue: Promise<void>;
 }
 
+interface ActiveCaptureSet {
+  startedAt: number;
+  captures: Map<string, ActiveCapture>;
+}
+
 export class CaptureService {
   readonly #sessionsDirectory: string;
-  #active?: ActiveCapture;
+  #active?: ActiveCaptureSet;
   #lastCompleted?: CaptureStatus;
 
   constructor(sessionsDirectory: string) {
@@ -56,49 +69,22 @@ export class CaptureService {
 
   status(): CaptureStatus {
     if (!this.#active)
-      return this.#lastCompleted ?? { active: false, eventCount: 0 };
-    const { manifest, directory } = this.#active;
-    return {
-      active: true,
-      sessionId: manifest.sessionId,
-      gameSlug: manifest.identity.gameSlug,
-      directory,
-      eventCount: manifest.eventCount,
-      startedAt: manifest.startedAt,
-    };
+      return (
+        this.#lastCompleted ?? {
+          active: false,
+          eventCount: 0,
+          sessionCount: 0,
+          sessions: [],
+        }
+      );
+    return captureSetStatus(this.#active, true);
   }
 
-  async start(identity: GameIdentity): Promise<CaptureStatus> {
+  async start(): Promise<CaptureStatus> {
     if (this.#active) throw new Error("A Developer Capture is already active.");
-    const startedAt = Date.now();
-    const sessionId = createSessionId(startedAt);
-    const directory = join(
-      this.#sessionsDirectory,
-      safeSegment(identity.gameSlug),
-      sessionId,
-    );
-    await Promise.all([
-      mkdir(join(directory, "initial"), { recursive: true }),
-      mkdir(join(directory, "events"), { recursive: true }),
-      mkdir(join(directory, "snapshots"), { recursive: true }),
-    ]);
-    const manifest: CaptureManifest = {
-      schemaVersion: 1,
-      sessionId,
-      identity,
-      startedAt,
-      status: "active",
-      eventCount: 0,
-      rawCapture: true,
-      notice:
-        "Opt-in developer capture. Review and redact personal or table data before sharing.",
-    };
-    await writeJsonAtomic(join(directory, "manifest.json"), manifest);
     this.#active = {
-      manifest,
-      directory,
-      initialized: false,
-      queue: Promise.resolve(),
+      startedAt: Date.now(),
+      captures: new Map(),
     };
     this.#lastCompleted = undefined;
     return this.status();
@@ -109,9 +95,9 @@ export class CaptureService {
     safe: GenericGameContext,
     modState?: unknown,
   ): Promise<void> {
-    const active = this.#active;
-    if (!active || !sameTable(active.manifest.identity, envelope.identity))
-      return;
+    const activeSet = this.#active;
+    if (!activeSet || !envelope.identity.tableId) return;
+    const active = this.#ensureCapture(activeSet, envelope.identity);
     active.queue = active.queue.then(() =>
       this.#recordNow(active, envelope, safe, modState),
     );
@@ -119,25 +105,24 @@ export class CaptureService {
   }
 
   async stop(): Promise<CaptureStatus> {
-    const active = this.#active;
-    if (!active) throw new Error("No Developer Capture is active.");
-    await active.queue;
-    active.manifest.status = "complete";
-    active.manifest.stoppedAt = Date.now();
-    await writeJsonAtomic(
-      join(active.directory, "manifest.json"),
-      active.manifest,
-    );
-    const status: CaptureStatus = {
-      active: false,
-      sessionId: active.manifest.sessionId,
-      gameSlug: active.manifest.identity.gameSlug,
-      directory: active.directory,
-      eventCount: active.manifest.eventCount,
-      startedAt: active.manifest.startedAt,
-    };
-    this.#lastCompleted = status;
+    const activeSet = this.#active;
+    if (!activeSet) throw new Error("No Developer Capture is active.");
     this.#active = undefined;
+    const captures = [...activeSet.captures.values()];
+    await Promise.all(captures.map((active) => active.queue));
+    const stoppedAt = Date.now();
+    await Promise.all(
+      captures.map(async (active) => {
+        active.manifest.status = "complete";
+        active.manifest.stoppedAt = stoppedAt;
+        await writeJsonAtomic(
+          join(active.directory, "manifest.json"),
+          active.manifest,
+        );
+      }),
+    );
+    const status = captureSetStatus(activeSet, false, stoppedAt);
+    this.#lastCompleted = status;
     return status;
   }
 
@@ -176,6 +161,49 @@ export class CaptureService {
       }
     }
     return manifests.sort((a, b) => b.startedAt - a.startedAt);
+  }
+
+  #ensureCapture(
+    activeSet: ActiveCaptureSet,
+    identity: GameIdentity,
+  ): ActiveCapture {
+    const key = tableCaptureKey(identity);
+    const existing = activeSet.captures.get(key);
+    if (existing) return existing;
+
+    const startedAt = Date.now();
+    const sessionId = createSessionId(startedAt);
+    const directory = join(
+      this.#sessionsDirectory,
+      safeSegment(identity.gameSlug),
+      sessionId,
+    );
+    const manifest: CaptureManifest = {
+      schemaVersion: 1,
+      sessionId,
+      identity,
+      startedAt,
+      status: "active",
+      eventCount: 0,
+      rawCapture: true,
+      notice:
+        "Opt-in developer capture. Review and redact personal or table data before sharing.",
+    };
+    const queue = Promise.all([
+      mkdir(join(directory, "initial"), { recursive: true }),
+      mkdir(join(directory, "events"), { recursive: true }),
+      mkdir(join(directory, "snapshots"), { recursive: true }),
+    ])
+      .then(() => writeJsonAtomic(join(directory, "manifest.json"), manifest))
+      .then(() => undefined);
+    const active: ActiveCapture = {
+      manifest,
+      directory,
+      initialized: false,
+      queue,
+    };
+    activeSet.captures.set(key, active);
+    return active;
   }
 
   async #recordNow(
@@ -247,8 +275,35 @@ function safeSegment(value: string): string {
   return value;
 }
 
-function sameTable(a: GameIdentity, b: GameIdentity): boolean {
-  return a.gameSlug === b.gameSlug && (a.tableId ?? "-") === (b.tableId ?? "-");
+function tableCaptureKey(identity: GameIdentity): string {
+  return `${identity.gameSlug}:${identity.tableId}`;
+}
+
+function captureSetStatus(
+  activeSet: ActiveCaptureSet,
+  active: boolean,
+  stoppedAt?: number,
+): CaptureStatus {
+  const sessions = [...activeSet.captures.values()]
+    .map(({ manifest, directory }) => ({
+      sessionId: manifest.sessionId,
+      identity: manifest.identity,
+      directory,
+      eventCount: manifest.eventCount,
+      startedAt: manifest.startedAt,
+    }))
+    .sort((a, b) => a.startedAt - b.startedAt);
+  return {
+    active,
+    eventCount: sessions.reduce(
+      (total, session) => total + session.eventCount,
+      0,
+    ),
+    sessionCount: sessions.length,
+    sessions,
+    startedAt: activeSet.startedAt,
+    ...(stoppedAt === undefined ? {} : { stoppedAt }),
+  };
 }
 
 async function writeJsonAtomic(

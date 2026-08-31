@@ -4,17 +4,24 @@ import type {
   GenericEvent,
   GenericGameContext,
   PublicLLMSettings,
-  RuleChunk,
   RulesSource,
 } from "@bga-ai-coach/protocol";
 
 export interface CaptureStatus {
   active: boolean;
-  sessionId?: string;
-  gameSlug?: string;
-  directory?: string;
   eventCount: number;
+  sessionCount: number;
+  sessions: CaptureSessionStatus[];
   startedAt?: number;
+  stoppedAt?: number;
+}
+
+export interface CaptureSessionStatus {
+  sessionId: string;
+  identity: GameIdentity;
+  directory: string;
+  eventCount: number;
+  startedAt: number;
 }
 
 export interface CaptureManifest {
@@ -80,11 +87,6 @@ export interface RulesResponse {
 export interface EventsResponse {
   identity?: GameIdentity;
   events: GenericEvent[];
-}
-
-export interface SearchResponse {
-  query: string;
-  chunks: RuleChunk[];
 }
 
 export interface SessionsResponse {

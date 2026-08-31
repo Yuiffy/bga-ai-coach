@@ -1,5 +1,7 @@
 import type {
   CoachAskResponse,
+  CoachConversation,
+  CoachConversationMessage,
   CoachMode,
   GameIdentity,
   JsonScalar,
@@ -7,6 +9,12 @@ import type {
   VisibleAction,
   VisiblePageSnapshot,
 } from "@bga-ai-coach/protocol";
+
+import {
+  gameSlugFromUrl,
+  normalizeGameSlug,
+  slugFromPath,
+} from "./game-identity.js";
 
 const API_BASE = "http://127.0.0.1:43127";
 const HOST_ID = "bga-ai-coach-host";
@@ -26,14 +34,18 @@ interface CoachElements {
   panel: HTMLElement;
   status: HTMLElement;
   game: HTMLElement;
-  output: HTMLElement;
+  thread: HTMLElement;
+  error: HTMLElement;
   question: HTMLTextAreaElement;
   ask: HTMLButtonElement;
+  newConversation: HTMLButtonElement;
   modes: HTMLButtonElement[];
 }
 
 let ui: CoachElements | undefined;
 let selectedMode: CoachMode = "rules";
+let conversation: CoachConversation | undefined;
+let pendingQuestion: string | undefined;
 
 void bootstrap();
 
@@ -41,7 +53,7 @@ async function bootstrap(): Promise<void> {
   installReadOnlyFetchObserver();
   installReadOnlyXhrObserver();
   await domReady();
-  ui = mountCoachUi();
+  if (window.top === window.self) ui = mountCoachUi();
   refreshIdentity();
   lastVisible = captureVisiblePage();
   installDomObserver();
@@ -60,6 +72,7 @@ function refreshIdentity(): void {
   const changed = !identity || identityKey(identity) !== identityKey(next);
   identity = next;
   if (ui) ui.game.textContent = next.displayName ?? next.gameSlug;
+  if (changed && ui) void restoreConversation(next);
   if (changed && lastVisible) {
     void postObservation({
       timestamp: Date.now(),
@@ -73,6 +86,7 @@ function refreshIdentity(): void {
 
 function detectIdentity(): GameIdentity | undefined {
   const globals = [pageWindow.g_gamedatas, pageWindow.gameui].filter(isRecord);
+  const gameFrameUrl = detectGameFrameUrl();
   const fromGlobals = firstString(globals, [
     "game_name",
     "gameName",
@@ -84,13 +98,19 @@ function detectIdentity(): GameIdentity | undefined {
   const fromBody =
     document.body?.dataset.gameName ?? document.body?.dataset.game;
   const rawSlug =
-    fromGlobals ?? fromQuery ?? fromBody ?? slugFromPath(location.pathname);
+    fromGlobals ??
+    fromQuery ??
+    fromBody ??
+    gameSlugFromUrl(gameFrameUrl) ??
+    slugFromPath(location.pathname);
   const gameSlug = normalizeGameSlug(rawSlug);
   if (!gameSlug) return undefined;
 
   const tableId =
     query.get("table") ??
     query.get("tableid") ??
+    gameFrameUrl?.searchParams.get("table") ??
+    gameFrameUrl?.searchParams.get("tableid") ??
     firstString(globals, ["table_id", "tableId"]) ??
     undefined;
   const playerId = firstString(globals, [
@@ -112,8 +132,19 @@ function detectIdentity(): GameIdentity | undefined {
   };
 }
 
+function detectGameFrameUrl(): URL | undefined {
+  const frame = document.querySelector<HTMLIFrameElement>("iframe#gameIframe");
+  if (!frame?.src) return undefined;
+  try {
+    return new URL(frame.src, location.href);
+  } catch {
+    return undefined;
+  }
+}
+
 function captureVisiblePage(): VisiblePageSnapshot {
   const root =
+    document.querySelector<HTMLElement>("#overall-content.gamestate_gameEnd") ??
     document.querySelector<HTMLElement>("#game_play_area") ??
     document.querySelector<HTMLElement>("#game_play_area_wrap") ??
     document.querySelector<HTMLElement>(".game_play_area") ??
@@ -373,27 +404,37 @@ function mountCoachUi(): CoachElements {
     <section class="panel" aria-label="BGA AI Coach" hidden>
       <header>
         <div><strong>BGA AI Coach</strong><span class="game">Waiting for game</span></div>
-        <button class="close icon" type="button" aria-label="Close" title="Close">×</button>
+        <div class="header-actions">
+          <button class="new-conversation icon" type="button" aria-label="New conversation" title="New conversation">+</button>
+          <button class="close icon" type="button" aria-label="Close" title="Close">×</button>
+        </div>
       </header>
       <div class="connection"><span class="dot"></span><span class="status">Local server offline</span></div>
-      <div class="modes" role="tablist" aria-label="Coach mode">
-        <button type="button" data-mode="rules" aria-selected="true">Rules</button>
-        <button type="button" data-mode="explain" aria-selected="false">Explain</button>
-        <button type="button" data-mode="hint" aria-selected="false">Hint</button>
+      <div class="thread" role="log" aria-live="polite"></div>
+      <div class="composer">
+        <div class="modes" role="tablist" aria-label="Coach mode">
+          <button type="button" data-mode="rules" aria-selected="true">Rules</button>
+          <button type="button" data-mode="explain" aria-selected="false">Explain</button>
+          <button type="button" data-mode="hint" aria-selected="false">Hint</button>
+        </div>
+        <div class="compose-row">
+          <textarea id="coach-question" rows="2" placeholder="Message Coach" aria-label="Message Coach"></textarea>
+          <button class="ask" type="button" aria-label="Send message" title="Send">↑</button>
+        </div>
+        <div class="error" role="alert" hidden></div>
       </div>
-      <label for="coach-question">Question</label>
-      <textarea id="coach-question" rows="3" placeholder="What does this action mean?"></textarea>
-      <button class="ask" type="button">Ask <span aria-hidden="true">→</span></button>
-      <div class="output" aria-live="polite">Connect the local server to begin.</div>
     </section>`;
   document.documentElement.append(host);
 
   const launcher = shadow.querySelector<HTMLButtonElement>(".launcher")!;
   const panel = shadow.querySelector<HTMLElement>(".panel")!;
   const close = shadow.querySelector<HTMLButtonElement>(".close")!;
+  const newConversation =
+    shadow.querySelector<HTMLButtonElement>(".new-conversation")!;
   const status = shadow.querySelector<HTMLElement>(".status")!;
   const game = shadow.querySelector<HTMLElement>(".game")!;
-  const output = shadow.querySelector<HTMLElement>(".output")!;
+  const thread = shadow.querySelector<HTMLElement>(".thread")!;
+  const error = shadow.querySelector<HTMLElement>(".error")!;
   const question = shadow.querySelector<HTMLTextAreaElement>("textarea")!;
   const ask = shadow.querySelector<HTMLButtonElement>(".ask")!;
   const modes = [...shadow.querySelectorAll<HTMLButtonElement>("[data-mode]")];
@@ -407,6 +448,7 @@ function mountCoachUi(): CoachElements {
     panel.hidden = true;
     launcher.hidden = false;
   });
+  newConversation.addEventListener("click", () => startNewConversation());
   for (const mode of modes) {
     mode.addEventListener("click", () => {
       selectedMode = mode.dataset.mode as CoachMode;
@@ -415,46 +457,188 @@ function mountCoachUi(): CoachElements {
       }
       question.placeholder =
         selectedMode === "rules"
-          ? "What does this action mean?"
+          ? "Ask a rules question"
           : selectedMode === "explain"
-            ? "Optional focus for the state explanation"
-            : "Optional area to keep in mind";
+            ? "Ask about the current state"
+            : "Ask for a beginner reminder";
     });
   }
   ask.addEventListener("click", () => void askCoach());
   question.addEventListener("keydown", (event) => {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter")
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
       void askCoach();
+    }
   });
 
-  return { host, panel, status, game, output, question, ask, modes };
+  const elements = {
+    host,
+    panel,
+    status,
+    game,
+    thread,
+    error,
+    question,
+    ask,
+    newConversation,
+    modes,
+  };
+  ui = elements;
+  renderConversation();
+  return elements;
 }
 
 async function askCoach(): Promise<void> {
   if (!ui || !identity) return;
   const question = ui.question.value.trim();
-  if (selectedMode === "rules" && !question) {
-    ui.output.textContent = "Enter a rules question.";
-    return;
-  }
+  if (!question) return;
   ui.ask.disabled = true;
-  ui.output.textContent = "Checking local rules and safe context…";
+  ui.question.disabled = true;
+  ui.question.value = "";
+  pendingQuestion = question;
+  setCoachError();
+  renderConversation();
   try {
     const response = await localJson<CoachAskResponse>("/api/coach/ask", {
       method: "POST",
       body: {
         mode: selectedMode,
         identity,
-        ...(question ? { question } : {}),
+        question,
+        ...(conversation ? { conversationId: conversation.id } : {}),
       },
     });
-    ui.output.textContent = response.answer;
+    conversation = response.conversation;
+    writeConversationId(identity, conversation.id);
   } catch (error) {
-    ui.output.textContent =
-      error instanceof Error ? error.message : "Coach request failed.";
+    ui.question.value = question;
+    setCoachError(
+      error instanceof Error ? error.message : "Coach request failed.",
+    );
   } finally {
+    pendingQuestion = undefined;
     ui.ask.disabled = false;
+    ui.question.disabled = false;
+    renderConversation();
+    ui.question.focus();
   }
+}
+
+function startNewConversation(): void {
+  if (identity) clearConversationId(identity);
+  conversation = undefined;
+  pendingQuestion = undefined;
+  setCoachError();
+  renderConversation();
+  ui?.question.focus();
+}
+
+async function restoreConversation(nextIdentity: GameIdentity): Promise<void> {
+  const scope = identityScope(nextIdentity);
+  conversation = undefined;
+  pendingQuestion = undefined;
+  setCoachError();
+  renderConversation();
+  const id = readConversationId(nextIdentity);
+  if (!id) return;
+  try {
+    const restored = await localJson<CoachConversation>(
+      `/api/coach/conversations/${encodeURIComponent(id)}`,
+    );
+    if (!identity || identityScope(identity) !== scope) return;
+    conversation = restored;
+    renderConversation();
+  } catch (error) {
+    if (error instanceof Error && error.message === "Conversation not found.")
+      clearConversationId(nextIdentity);
+  }
+}
+
+function renderConversation(): void {
+  if (!ui) return;
+  ui.thread.replaceChildren();
+  for (const message of conversation?.messages ?? []) {
+    ui.thread.append(createMessageElement(message));
+  }
+  if (pendingQuestion) {
+    ui.thread.append(
+      createMessageElement({
+        id: "pending-user",
+        role: "user",
+        content: pendingQuestion,
+        mode: selectedMode,
+        createdAt: Date.now(),
+      }),
+      createPendingMessage(),
+    );
+  }
+  if (!ui.thread.childElementCount) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    const title = document.createElement("strong");
+    title.textContent = "No conversation yet";
+    const detail = document.createElement("span");
+    detail.textContent = "Ask about a rule or the visible game state.";
+    empty.append(title, detail);
+    ui.thread.append(empty);
+  }
+  requestAnimationFrame(() => {
+    if (ui) ui.thread.scrollTop = ui.thread.scrollHeight;
+  });
+}
+
+function createMessageElement(message: CoachConversationMessage): HTMLElement {
+  const article = document.createElement("article");
+  article.className = `message ${message.role}`;
+  const meta = document.createElement("div");
+  meta.className = "message-meta";
+  meta.textContent = message.role === "assistant" ? "Coach" : "You";
+  if (message.mode) meta.textContent += ` · ${message.mode}`;
+  const content = document.createElement("div");
+  content.className = "message-content";
+  content.textContent = message.content;
+  article.append(meta, content);
+  if (message.citations?.length) {
+    const citations = document.createElement("div");
+    citations.className = "citations";
+    for (const citation of message.citations) {
+      const item = citation.sourceUrl
+        ? document.createElement("a")
+        : document.createElement("span");
+      item.textContent = citation.title;
+      if (item instanceof HTMLAnchorElement && citation.sourceUrl) {
+        item.href = citation.sourceUrl;
+        item.target = "_blank";
+        item.rel = "noreferrer";
+      }
+      citations.append(item);
+    }
+    article.append(citations);
+  }
+  return article;
+}
+
+function createPendingMessage(): HTMLElement {
+  const article = document.createElement("article");
+  article.className = "message assistant pending";
+  const meta = document.createElement("div");
+  meta.className = "message-meta";
+  meta.textContent = "Coach";
+  const dots = document.createElement("div");
+  dots.className = "typing";
+  dots.append(
+    document.createElement("span"),
+    document.createElement("span"),
+    document.createElement("span"),
+  );
+  article.append(meta, dots);
+  return article;
+}
+
+function setCoachError(message?: string): void {
+  if (!ui) return;
+  ui.error.hidden = !message;
+  ui.error.textContent = message ?? "";
 }
 
 function setConnection(value: boolean): void {
@@ -482,7 +666,7 @@ async function localJson<T = unknown>(
         url: `${API_BASE}${path}`,
         headers: { "content-type": "application/json" },
         ...(data ? { data } : {}),
-        timeout: 10_000,
+        timeout: 130_000,
         onload(response) {
           const body = parseJson(response.responseText);
           if (response.status >= 200 && response.status < 300)
@@ -555,37 +739,6 @@ function safeEndpoint(value: string): string | undefined {
   }
 }
 
-function slugFromPath(pathname: string): string | undefined {
-  const ignored = new Set([
-    "table",
-    "gamepanel",
-    "account",
-    "lobby",
-    "welcome",
-    "premium",
-    "replay",
-  ]);
-  const segments = pathname.split("/").filter(Boolean);
-  return segments.find(
-    (segment) =>
-      /^[a-z][a-z0-9-]{1,79}$/i.test(segment) && !ignored.has(segment),
-  );
-}
-
-function normalizeGameSlug(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const normalized = value
-    .toLocaleLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  if (!normalized) return undefined;
-  const aliases: Record<string, string> = {
-    lostruinsofarnak: "arnak",
-    "lost-ruins-of-arnak": "arnak",
-  };
-  return aliases[normalized] ?? normalized;
-}
-
 function cleanDocumentTitle(value: string): string | undefined {
   const title = value.replace(/\s*[|–-]\s*Board Game Arena.*$/i, "").trim();
   return title && !/^board game arena$/i.test(title)
@@ -639,6 +792,38 @@ function identityKey(value: GameIdentity): string {
   return `${value.gameSlug}:${value.tableId ?? "-"}:${value.playerId ?? "-"}`;
 }
 
+function identityScope(value: GameIdentity): string {
+  return `${value.gameSlug}:${value.tableId ?? "-"}`;
+}
+
+function conversationStorageKey(value: GameIdentity): string {
+  return `bga-ai-coach:conversation:${identityScope(value)}`;
+}
+
+function readConversationId(value: GameIdentity): string | undefined {
+  try {
+    return localStorage.getItem(conversationStorageKey(value)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeConversationId(value: GameIdentity, id: string): void {
+  try {
+    localStorage.setItem(conversationStorageKey(value), id);
+  } catch {
+    // The mounted panel can continue even when browser storage is unavailable.
+  }
+}
+
+function clearConversationId(value: GameIdentity): void {
+  try {
+    localStorage.removeItem(conversationStorageKey(value));
+  } catch {
+    // Ignore unavailable browser storage.
+  }
+}
+
 function visibleSignature(value: VisiblePageSnapshot): string {
   return JSON.stringify({
     text: value.text,
@@ -676,31 +861,54 @@ function delay(milliseconds: number): Promise<void> {
 
 const coachStyles = `
   :host { all: initial; color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  *, *::before, *::after { box-sizing: border-box; letter-spacing: 0; }
   button, textarea { font: inherit; letter-spacing: 0; }
-  .launcher { position: fixed; z-index: 2147483645; right: 18px; bottom: 20px; width: 44px; height: 44px; border: 1px solid #123e32; border-radius: 50%; background: #174f3f; color: white; font-size: 22px; font-weight: 700; cursor: pointer; box-shadow: 0 8px 24px rgba(15, 32, 27, .2); }
+  .launcher { position: fixed; z-index: 2147483645; right: 18px; bottom: 20px; width: 44px; height: 44px; border: 1px solid #123e32; border-radius: 50%; background: #174f3f; color: white; font-size: 22px; font-weight: 700; cursor: pointer; box-shadow: 0 8px 24px rgba(15, 32, 27, .2); transition: background-color .14s ease, transform .14s ease; }
   .launcher:hover { background: #0f3e31; transform: translateY(-1px); }
-  .panel { position: fixed; z-index: 2147483645; right: 18px; bottom: 20px; width: min(360px, calc(100vw - 24px)); max-height: min(620px, calc(100vh - 32px)); overflow: auto; box-sizing: border-box; border: 1px solid #c8d1cc; border-radius: 8px; background: #f7f9f7; color: #17221e; box-shadow: 0 18px 50px rgba(15, 32, 27, .22); padding: 16px; animation: coach-in .16s ease-out; }
+  .panel { position: fixed; z-index: 2147483645; right: 18px; bottom: 20px; display: grid; grid-template-rows: auto auto minmax(240px, 1fr) auto; width: min(390px, calc(100vw - 24px)); height: min(680px, calc(100vh - 32px)); overflow: hidden; border: 1px solid #c8d1cc; border-radius: 8px; background: #f8faf8; color: #17221e; box-shadow: 0 18px 50px rgba(15, 32, 27, .22); animation: coach-in .16s ease-out; }
   .panel[hidden], .launcher[hidden] { display: none; }
-  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid #dce2de; }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-height: 62px; padding: 13px 14px 11px; border-bottom: 1px solid #dce2de; background: #fbfcfb; }
   header strong { display: block; font-size: 15px; line-height: 1.3; }
-  .game { display: block; max-width: 260px; margin-top: 3px; color: #68736e; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .icon { width: 30px; height: 30px; border: 0; background: transparent; color: #4b5752; font-size: 24px; cursor: pointer; }
-  .connection { display: flex; align-items: center; gap: 7px; margin: 12px 0; color: #8b4436; font-size: 12px; }
+  .game { display: block; max-width: 260px; margin-top: 3px; color: #68736e; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .header-actions { display: flex; align-items: center; gap: 2px; }
+  .icon { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 5px; background: transparent; color: #4b5752; font-size: 21px; line-height: 1; cursor: pointer; }
+  .icon:hover { background: #edf1ee; color: #183e33; }
+  .connection { display: flex; align-items: center; gap: 7px; min-height: 33px; margin: 0; border-bottom: 1px solid #e2e6e3; padding: 0 14px; color: #8b4436; font-size: 10px; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #b35645; }
   :host([data-connected]) .connection { color: #32644d; }
   :host([data-connected]) .dot { background: #3f8a64; }
-  .modes { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid #cbd4cf; border-radius: 6px; overflow: hidden; }
-  .modes button { min-width: 0; height: 34px; border: 0; border-right: 1px solid #cbd4cf; background: #fff; color: #48534e; cursor: pointer; }
+  .thread { min-height: 0; overflow-y: auto; padding: 15px 12px 18px; scroll-behavior: smooth; }
+  .empty { display: grid; place-content: center; min-height: 270px; color: #78837d; text-align: center; }
+  .empty strong, .empty span { display: block; }
+  .empty strong { color: #46534d; font-size: 12px; }
+  .empty span { margin-top: 4px; font-size: 10px; }
+  .message { width: 88%; margin: 0 0 17px; animation: message-in .14s ease-out both; }
+  .message.user { width: 76%; margin-left: auto; border: 1px solid #cbded4; border-radius: 6px; background: #edf5f0; padding: 9px 11px; }
+  .message.assistant { border-left: 2px solid #91b5a3; padding-left: 11px; }
+  .message-meta { margin-bottom: 5px; color: #748079; font-size: 9px; font-weight: 700; text-transform: uppercase; }
+  .message-content { color: #2f3d36; font-size: 12px; line-height: 1.58; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .citations { display: flex; flex-wrap: wrap; gap: 5px 10px; margin-top: 9px; border-top: 1px solid #dce2de; padding-top: 7px; font-size: 9px; }
+  .citations a, .citations span { color: #28644e; }
+  .composer { border-top: 1px solid #dce2de; background: #fbfcfb; padding: 10px 12px 12px; }
+  .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 220px; border: 1px solid #cbd4cf; border-radius: 6px; overflow: hidden; }
+  .modes button { min-width: 0; height: 28px; border: 0; border-right: 1px solid #cbd4cf; background: #fff; color: #48534e; font-size: 10px; cursor: pointer; }
   .modes button:last-child { border-right: 0; }
   .modes button[aria-selected="true"] { background: #e2eee7; color: #123e32; font-weight: 650; }
-  label { display: block; margin: 14px 0 6px; color: #4b5752; font-size: 12px; font-weight: 650; }
-  textarea { width: 100%; min-height: 78px; resize: vertical; box-sizing: border-box; border: 1px solid #bfc9c3; border-radius: 6px; background: white; color: #17221e; padding: 10px; outline: none; }
+  .compose-row { display: grid; grid-template-columns: minmax(0, 1fr) 40px; align-items: end; gap: 7px; margin-top: 8px; }
+  textarea { width: 100%; min-height: 52px; max-height: 140px; resize: vertical; border: 1px solid #bfc9c3; border-radius: 6px; background: white; color: #17221e; padding: 9px 10px; outline: none; line-height: 1.4; }
   textarea:focus { border-color: #3f7f68; box-shadow: 0 0 0 2px rgba(63, 127, 104, .14); }
-  .ask { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 38px; margin-top: 10px; border: 1px solid #174f3f; border-radius: 6px; background: #174f3f; color: white; font-weight: 650; cursor: pointer; }
+  .ask { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid #174f3f; border-radius: 6px; background: #174f3f; color: white; font-size: 19px; font-weight: 650; cursor: pointer; }
   .ask:hover { background: #0f3e31; }
   .ask:disabled { opacity: .55; cursor: wait; }
-  .output { margin-top: 14px; border-top: 1px solid #dce2de; padding-top: 14px; color: #34413b; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .error { margin-top: 8px; border-left: 2px solid #a23e35; background: #f4dfdd; color: #76342e; padding: 7px 9px; font-size: 10px; line-height: 1.4; }
+  .error[hidden] { display: none; }
+  .typing { display: flex; align-items: center; gap: 4px; height: 18px; }
+  .typing span { width: 5px; height: 5px; border-radius: 50%; background: #6f8f80; animation: typing 1s ease-in-out infinite; }
+  .typing span:nth-child(2) { animation-delay: .12s; }
+  .typing span:nth-child(3) { animation-delay: .24s; }
   @keyframes coach-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-  @media (prefers-reduced-motion: reduce) { .panel { animation: none; } .launcher:hover { transform: none; } }
-  @media (max-width: 480px) { .panel { right: 12px; bottom: 12px; width: calc(100vw - 24px); } .launcher { right: 12px; bottom: 12px; } }
+  @keyframes message-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes typing { 0%, 100% { opacity: .35; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } .launcher:hover { transform: none; } }
+  @media (max-width: 480px) { .panel { right: 12px; bottom: 12px; width: calc(100vw - 24px); height: min(640px, calc(100vh - 24px)); } .launcher { right: 12px; bottom: 12px; } .message, .message.user { width: 92%; } }
 `;

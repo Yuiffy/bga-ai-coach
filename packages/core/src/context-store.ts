@@ -81,12 +81,27 @@ export class GenericContextStore {
   get(identity: GameIdentity): GenericGameContext | undefined {
     const current = this.#contexts.get(contextKey(identity));
     if (!current) return undefined;
-    return sanitizeForCoach({
-      identity: current.identity,
-      visiblePage: current.visiblePage,
-      recentEvents: current.events,
-      visibilityClaims: current.claims,
-    });
+    return safeContext(current);
+  }
+
+  getForTable(identity: GameIdentity): GenericGameContext | undefined {
+    if (!identity.tableId) return this.get(identity);
+    const candidates = [...this.#contexts.values()]
+      .filter(
+        (context) =>
+          context.identity.gameSlug === identity.gameSlug &&
+          context.identity.tableId === identity.tableId &&
+          (!identity.playerId ||
+            !context.identity.playerId ||
+            context.identity.playerId === identity.playerId),
+      )
+      .sort(
+        (a, b) =>
+          visibleContextScore(b) - visibleContextScore(a) ||
+          b.updatedAt - a.updatedAt,
+      );
+    const current = candidates[0];
+    return current ? safeContext(current) : this.get(identity);
   }
 
   latest(): GenericGameContext | undefined {
@@ -107,6 +122,26 @@ export class GenericContextStore {
       }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
+}
+
+function safeContext(context: StoredContext): GenericGameContext {
+  return sanitizeForCoach({
+    identity: context.identity,
+    visiblePage: context.visiblePage,
+    recentEvents: context.events,
+    visibilityClaims: context.claims,
+  });
+}
+
+function visibleContextScore(context: StoredContext): number {
+  const page = context.visiblePage;
+  return (
+    (page.text?.length ?? 0) +
+    (page.title?.length ?? 0) +
+    (page.actions?.length ?? 0) * 40 +
+    Object.keys(page.fields ?? {}).length * 80 +
+    (page.ruleLinks?.length ?? 0) * 20
+  );
 }
 
 function summarizeEnvelope(envelope: ObservedEventEnvelope): string {

@@ -2,10 +2,12 @@ import { resolve } from "node:path";
 
 import { defineConfig, type Plugin } from "vite";
 
+import packageJson from "./package.json";
+
 const metadata = `// ==UserScript==
 // @name         BGA AI Coach
 // @namespace    https://github.com/Yuiffy/bga-ai-coach
-// @version      0.1.0
+// @version      ${packageJson.version}
 // @description  Local-first rules tutor and learning assistant for Board Game Arena.
 // @author       BGA AI Coach contributors
 // @license      MIT

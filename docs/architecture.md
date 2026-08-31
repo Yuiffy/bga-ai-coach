@@ -3,7 +3,7 @@
 ## Goals
 
 The V0.1 architecture optimizes for, in order: runnable, observable, recordable, replayable,
-extensible, and then intelligent. A game without a Mod must still have useful rules search.
+extensible, and then intelligent. A game without a Mod must still have useful rule conversations.
 
 ```text
 ┌──────────────────── BGA browser tab ────────────────────┐
@@ -19,7 +19,8 @@ extensible, and then intelligent. A game without a Mod must still have useful ru
 │       ├──── opt-in capture                       │       │
 │       └──── recent event buffer                  │       │
 │                                                        │
-│ Rule discovery -> HTML chunker -> SQLite FTS5 -> Coach │
+│ Rule discovery -> HTML chunker -> full rule bundle     │
+│ SQLite conversations -> stable prompt prefix -> Coach  │
 └───────────────┬───────────────────────────────┬─────────┘
                 │                               │
        DevTools :43128                 configured LLM API
@@ -41,15 +42,16 @@ can be written only while an explicit capture is active.
 
 ### AI egress
 
-The LLM adapter accepts only a safe context, retrieved rule chunks, and the user's question. It does
-not accept raw transport events. A masked settings API prevents a BGA tab or DevTools read from
-recovering the stored API key.
+The LLM adapter accepts only a safe context, the complete indexed rule bundle, and persisted Coach
+turns. It does not accept raw transport events. The stable system and rule prefix is repeated on
+each request so compatible providers can reuse their prompt cache. A masked settings API prevents a
+BGA tab or DevTools read from recovering the stored API key.
 
 ## Packages
 
 - `packages/protocol`: transport and domain types plus runtime validation.
 - `packages/core`: generic sanitizer, context store, Mod registry, visible diff, and replay model.
-- `packages/rag`: rule extraction, semantic chunking, SQLite schema, and FTS5/BM25 search.
+- `packages/rag`: rule extraction, semantic chunking, and SQLite-backed rule bundles.
 - `packages/mod-sdk`: optional capability interfaces and helpers for game Mods.
 - `mods/arnak`: first conservative enhanced game package.
 - `apps/server`: loopback API, capture persistence, rule discovery, AI adapter, and WebSocket state.
@@ -66,14 +68,14 @@ recovering the stored API key.
 4. If capture is active, the unmodified observed payload is written locally with its safe form and
    visible-state diff.
 5. The active Mod receives safe context/events only. Missing capabilities fall back to Generic Mode.
-6. Coach requests retrieve relevant rules, build a mode-specific prompt, and optionally call the
-   configured provider.
+6. Coach requests load every normalized rule chunk in stable order, prepend the complete bundle,
+   append the persisted conversation and current safe context, and call the configured provider.
 
 ## Storage
 
-SQLite stores rule sources/chunks, the FTS5 index, and local settings. Captures stay as inspectable
-JSON/JSONL files under `sessions/` so agents and humans can review evidence without a database
-export. The default `.data/` and `sessions/` contents are ignored by Git.
+SQLite stores rule sources/chunks, Coach conversations/turns, and local settings. Captures stay as
+inspectable JSON/JSONL files under `sessions/` so agents and humans can review evidence without a
+database export. The default `.data/` and `sessions/` contents are ignored by Git.
 
 ## Network defaults
 

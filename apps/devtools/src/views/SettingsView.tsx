@@ -113,8 +113,8 @@ export function SettingsView({ onRefresh }: { onRefresh(): void }) {
         <div className="settings-boundary">
           <strong>Provider boundary</strong>
           <span>
-            Only safe context, the question, and retrieved rule chunks leave
-            this machine when an AI request is made.
+            Safe context, the complete indexed rule bundle, and the current
+            Coach conversation leave this machine when an AI request is made.
           </span>
         </div>
       </section>

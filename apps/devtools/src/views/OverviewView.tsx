@@ -77,7 +77,7 @@ export function OverviewView({ status }: { status?: ServerStatus }) {
                 value={status.capture.eventCount}
                 detail={
                   status.capture.active
-                    ? "Developer Capture active"
+                    ? `${status.capture.sessionCount} table session${status.capture.sessionCount === 1 ? "" : "s"} active`
                     : "Raw persistence off"
                 }
               />

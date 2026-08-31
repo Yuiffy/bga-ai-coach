@@ -18,7 +18,7 @@ export const tabs = [
   { id: "capture", label: "Capture", icon: DatabaseZap },
   { id: "replay", label: "Replay", icon: CirclePlay },
   { id: "mods", label: "Mods", icon: Bot },
-  { id: "ai", label: "AI", icon: BrainCircuit },
+  { id: "ai", label: "Coach", icon: BrainCircuit },
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
 

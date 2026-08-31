@@ -33,7 +33,13 @@ describe("Capture and Replay", () => {
       visiblePage: { text: "Round 2", fields: { round: 2 } },
       recentEvents: [],
     };
-    const started = await capture.start(identity);
+    const started = await capture.start();
+    expect(started).toMatchObject({
+      active: true,
+      eventCount: 0,
+      sessionCount: 0,
+      sessions: [],
+    });
     await capture.record(
       {
         identity,
@@ -50,13 +56,16 @@ describe("Capture and Replay", () => {
     const stopped = await capture.stop();
 
     expect(stopped.eventCount).toBe(1);
-    const manifestPath = join(stopped.directory!, "manifest.json");
+    expect(stopped.sessionCount).toBe(1);
+    const [session] = stopped.sessions;
+    expect(session).toBeDefined();
+    const manifestPath = join(session!.directory, "manifest.json");
     const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
       status: string;
     };
     expect(manifest.status).toBe("complete");
     const event = JSON.parse(
-      await readFile(join(stopped.directory!, "events", "000001.json"), "utf8"),
+      await readFile(join(session!.directory, "events", "000001.json"), "utf8"),
     ) as { changedVisibleFields: unknown[] };
     expect(event.changedVisibleFields).toEqual([
       { key: "round", before: 1, after: 2 },
@@ -65,9 +74,77 @@ describe("Capture and Replay", () => {
     const mods = new ModRegistry();
     mods.register(arnakMod);
     const replay = new ReplayService(directory, mods);
-    expect(started.sessionId).toBeTruthy();
-    const initial = await replay.load("arnak", started.sessionId!);
+    const initial = await replay.load("arnak", session!.sessionId);
     expect(initial).toMatchObject({ index: 0, total: 1 });
     expect(replay.step()).toMatchObject({ index: 1, modState: { round: 2 } });
+  });
+
+  it("records every table into its own session and ignores non-table pages", async () => {
+    directory = await mkdtemp(join(tmpdir(), "bga-coach-test-"));
+    const capture = new CaptureService(directory);
+    const arnak: GameIdentity = {
+      platform: "bga",
+      gameSlug: "arnak",
+      tableId: "42",
+      playerId: "7",
+    };
+    const yro: GameIdentity = {
+      platform: "bga",
+      gameSlug: "yro",
+      tableId: "99",
+      playerId: "7",
+    };
+    const gamePanel: GameIdentity = {
+      platform: "bga",
+      gameSlug: "arnak",
+      playerId: "7",
+    };
+    const safe = (identity: GameIdentity): GenericGameContext => ({
+      identity,
+      visiblePage: { text: `${identity.gameSlug} visible state` },
+      recentEvents: [],
+    });
+    const event = (identity: GameIdentity, timestamp: number) => ({
+      identity,
+      timestamp,
+      source: "dom" as const,
+      eventName: "visible-change",
+      visibleAfter: { text: `${identity.gameSlug}:${timestamp}` },
+    });
+
+    await capture.start();
+    await Promise.all([
+      capture.record(event(arnak, 1), safe(arnak)),
+      capture.record(event(yro, 2), safe(yro)),
+      capture.record(event(arnak, 3), safe(arnak)),
+      capture.record(event(gamePanel, 4), safe(gamePanel)),
+    ]);
+
+    expect(capture.status()).toMatchObject({
+      active: true,
+      eventCount: 3,
+      sessionCount: 2,
+    });
+    expect(
+      capture
+        .status()
+        .sessions.map(
+          (session) =>
+            `${session.identity.gameSlug}:${session.identity.tableId}:${session.eventCount}`,
+        )
+        .sort(),
+    ).toEqual(["arnak:42:2", "yro:99:1"]);
+
+    const stopped = await capture.stop();
+    expect(stopped).toMatchObject({
+      active: false,
+      eventCount: 3,
+      sessionCount: 2,
+    });
+    const manifests = await capture.listSessions();
+    expect(manifests).toHaveLength(2);
+    expect(manifests.every((manifest) => manifest.status === "complete")).toBe(
+      true,
+    );
   });
 });

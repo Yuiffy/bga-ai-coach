@@ -129,6 +129,14 @@ export interface LLMResponse {
   content: string;
   model?: string;
   finishReason?: string;
+  usage?: LLMUsage;
+}
+
+export interface LLMUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  cachedPromptTokens?: number;
 }
 
 export interface LLMProvider {
@@ -138,8 +146,8 @@ export interface LLMProvider {
 export interface CoachAskRequest {
   mode: CoachMode;
   identity: GameIdentity;
-  question?: string;
-  topK?: number;
+  question: string;
+  conversationId?: string;
 }
 
 export interface CoachCitation {
@@ -148,11 +156,38 @@ export interface CoachCitation {
   sourceUrl?: string;
 }
 
+export interface CoachRuleBundle {
+  version: string;
+  sourceCount: number;
+  chunkCount: number;
+  characterCount: number;
+}
+
+export interface CoachConversationMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: number;
+  mode?: CoachMode;
+  citations?: CoachCitation[];
+}
+
+export interface CoachConversation {
+  id: string;
+  identity: GameIdentity;
+  messages: CoachConversationMessage[];
+  ruleBundle: CoachRuleBundle;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface CoachAskResponse {
   mode: CoachMode;
   answer: string;
   citations: CoachCitation[];
   providerConfigured: boolean;
+  conversation: CoachConversation;
+  usage?: LLMUsage;
 }
 
 export interface PublicLLMSettings {
@@ -234,19 +269,10 @@ export const CoachAskRequestSchema = z
   .object({
     mode: z.enum(["rules", "explain", "hint"]),
     identity: GameIdentitySchema,
-    question: z.string().trim().max(4_000).optional(),
-    topK: z.number().int().min(1).max(12).optional(),
+    question: z.string().trim().min(1).max(4_000),
+    conversationId: z.string().uuid().optional(),
   })
-  .strict()
-  .superRefine((value, context) => {
-    if (value.mode === "rules" && !value.question) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["question"],
-        message: "A rules question is required in Rules mode.",
-      });
-    }
-  });
+  .strict();
 
 export const RulesSourceSchema = z
   .object({

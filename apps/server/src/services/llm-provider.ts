@@ -33,7 +33,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
       throw new ProviderNotConfiguredError();
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 45_000);
+    const timeout = setTimeout(() => controller.abort(), 120_000);
     try {
       const response = await this.#fetch(completionsUrl(settings.baseUrl), {
         method: "POST",
@@ -65,6 +65,12 @@ export class OpenAICompatibleProvider implements LLMProvider {
           message?: { content?: string };
           finish_reason?: string;
         }>;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          total_tokens?: number;
+          prompt_tokens_details?: { cached_tokens?: number };
+        };
       };
       const choice = body.choices?.[0];
       const content = choice?.message?.content?.trim();
@@ -75,6 +81,28 @@ export class OpenAICompatibleProvider implements LLMProvider {
         ...(body.model ? { model: body.model } : {}),
         ...(choice?.finish_reason
           ? { finishReason: choice.finish_reason }
+          : {}),
+        ...(body.usage
+          ? {
+              usage: {
+                ...(typeof body.usage.prompt_tokens === "number"
+                  ? { promptTokens: body.usage.prompt_tokens }
+                  : {}),
+                ...(typeof body.usage.completion_tokens === "number"
+                  ? { completionTokens: body.usage.completion_tokens }
+                  : {}),
+                ...(typeof body.usage.total_tokens === "number"
+                  ? { totalTokens: body.usage.total_tokens }
+                  : {}),
+                ...(typeof body.usage.prompt_tokens_details?.cached_tokens ===
+                "number"
+                  ? {
+                      cachedPromptTokens:
+                        body.usage.prompt_tokens_details?.cached_tokens,
+                    }
+                  : {}),
+              },
+            }
           : {}),
       };
     } finally {

@@ -15,7 +15,12 @@ import { RuleStore } from "@bga-ai-coach/rag";
 
 import type { ServerConfig } from "./config.js";
 import { CaptureService } from "./services/capture-service.js";
-import { CoachService } from "./services/coach-service.js";
+import { CoachConversationStore } from "./services/coach-conversation-store.js";
+import {
+  CoachService,
+  ConversationNotFoundError,
+  ConversationScopeError,
+} from "./services/coach-service.js";
 import {
   OpenAICompatibleProvider,
   ProviderNotConfiguredError,
@@ -42,6 +47,7 @@ export async function createCoachServer(
   const startedAt = Date.now();
   const rules = new RuleStore(config.databasePath);
   const settings = new SettingsStore(config.databasePath);
+  const conversations = new CoachConversationStore(config.databasePath);
   const contexts = new GenericContextStore();
   const mods = new ModRegistry();
   mods.register(arnakMod);
@@ -52,6 +58,8 @@ export async function createCoachServer(
   const coach = new CoachService({
     contexts,
     rules,
+    discovery,
+    conversations,
     provider,
     providerConfigured: () => {
       const value = settings.getPrivate();
@@ -193,25 +201,6 @@ export async function createCoachServer(
     return result;
   });
 
-  app.post("/api/rules/search", async (request, reply) => {
-    const schema = z.object({
-      gameSlug: GameIdentitySchema.shape.gameSlug,
-      query: z.string().trim().min(1).max(4_000),
-      topK: z.number().int().min(1).max(20).optional(),
-    });
-    const parsed = schema.safeParse(request.body);
-    if (!parsed.success)
-      return reply.code(400).send(validationError(parsed.error));
-    return {
-      query: parsed.data.query,
-      chunks: rules.searchRules(
-        parsed.data.gameSlug,
-        parsed.data.query,
-        parsed.data.topK ?? 6,
-      ),
-    };
-  });
-
   app.post("/api/rules/sources", async (request, reply) => {
     const schema = z.object({
       gameSlug: GameIdentitySchema.shape.gameSlug,
@@ -229,6 +218,19 @@ export async function createCoachServer(
     return reply.code(201).send(result);
   });
 
+  app.get("/api/coach/conversations/:id", async (request, reply) => {
+    const parsed = z
+      .string()
+      .uuid()
+      .safeParse((request.params as { id?: string }).id);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    const conversation = coach.getConversation(parsed.data);
+    return (
+      conversation ?? reply.code(404).send({ error: "Conversation not found." })
+    );
+  });
+
   app.post("/api/coach/ask", async (request, reply) => {
     const parsed = CoachAskRequestSchema.safeParse(request.body);
     if (!parsed.success)
@@ -241,6 +243,10 @@ export async function createCoachServer(
           .code(409)
           .send({ error: error.message, code: "PROVIDER_NOT_CONFIGURED" });
       }
+      if (error instanceof ConversationNotFoundError)
+        return reply.code(404).send({ error: error.message });
+      if (error instanceof ConversationScopeError)
+        return reply.code(409).send({ error: error.message });
       throw error;
     }
   });
@@ -262,18 +268,9 @@ export async function createCoachServer(
   });
 
   app.get("/api/capture/status", async () => capture.status());
-  app.post("/api/capture/start", async (request, reply) => {
-    const schema = z.object({ identity: GameIdentitySchema.optional() });
-    const parsed = schema.safeParse(request.body ?? {});
-    if (!parsed.success)
-      return reply.code(400).send(validationError(parsed.error));
-    const identity = parsed.data.identity ?? contexts.latest()?.identity;
-    if (!identity)
-      return reply
-        .code(409)
-        .send({ error: "Open a BGA table before starting capture." });
+  app.post("/api/capture/start", async (_request, reply) => {
     try {
-      const result = await capture.start(identity);
+      const result = await capture.start();
       broadcast("capture", result);
       return reply.code(201).send(result);
     } catch (error) {
@@ -296,11 +293,19 @@ export async function createCoachServer(
   }));
   app.get("/api/capture/export", async () => {
     const status = capture.status();
+    const sessionDirectories = status.sessions.map(
+      (session) => session.directory,
+    );
     return {
-      sessionDirectory: status.directory,
-      message: status.directory
-        ? "Capture is stored locally. Review and redact it before sharing."
-        : "No capture session is available.",
+      ...(sessionDirectories.length === 1
+        ? { sessionDirectory: sessionDirectories[0] }
+        : {}),
+      sessionDirectories,
+      message: sessionDirectories.length
+        ? `${sessionDirectories.length} capture session${sessionDirectories.length === 1 ? " is" : "s are"} stored locally. Review and redact them before sharing.`
+        : status.active
+          ? "Capture is armed and waiting for BGA table events."
+          : "No capture session is available.",
     };
   });
 
@@ -370,6 +375,7 @@ export async function createCoachServer(
       await app.close();
       rules.close();
       settings.close();
+      conversations.close();
     },
   };
 }

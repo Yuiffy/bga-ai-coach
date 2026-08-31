@@ -21,7 +21,6 @@ interface ChunkRow {
   heading_path: string;
   text: string;
   source_url: string | null;
-  rank: number;
 }
 
 export interface RulesStatus {
@@ -99,23 +98,15 @@ export class RuleStore {
     }
   }
 
-  searchRules(gameSlug: string, query: string, topK = 6): RuleChunk[] {
-    const ftsQuery = toFtsQuery(query);
-    if (!ftsQuery) return [];
+  listChunks(gameSlug: string): RuleChunk[] {
     const rows = this.#database
       .prepare(
-        `SELECT id, game_slug, source_id, title, heading_path, text, source_url,
-                bm25(rule_chunks_fts) AS rank
+        `SELECT id, game_slug, source_id, title, heading_path, text, source_url
            FROM rule_chunks_fts
-          WHERE rule_chunks_fts MATCH ? AND game_slug = ?
-          ORDER BY rank ASC
-          LIMIT ?`,
+          WHERE game_slug = ?
+          ORDER BY source_id ASC, rowid ASC`,
       )
-      .all(
-        ftsQuery,
-        gameSlug,
-        Math.max(1, Math.min(topK, 20)),
-      ) as unknown as ChunkRow[];
+      .all(gameSlug) as unknown as ChunkRow[];
 
     return rows.map((row) => ({
       id: row.id,
@@ -125,7 +116,6 @@ export class RuleStore {
       headingPath: parseHeadingPath(row.heading_path),
       text: row.text,
       ...(row.source_url ? { sourceUrl: row.source_url } : {}),
-      rank: row.rank,
     }));
   }
 
@@ -189,18 +179,6 @@ export class RuleStore {
       );
     `);
   }
-}
-
-function toFtsQuery(query: string): string {
-  const tokens = query
-    .normalize("NFKC")
-    .toLocaleLowerCase()
-    .match(/[\p{L}\p{N}]{2,}/gu)
-    ?.slice(0, 12);
-  return (
-    tokens?.map((token) => `"${token.replaceAll('"', '""')}"`).join(" OR ") ??
-    ""
-  );
 }
 
 function parseHeadingPath(value: string): string[] {

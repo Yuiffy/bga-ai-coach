@@ -2,7 +2,7 @@ import { Download, Radio, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { api } from "../api";
-import type { CaptureManifest, ServerStatus } from "../types";
+import type { CaptureManifest, CaptureStatus, ServerStatus } from "../types";
 import {
   EmptyState,
   InlineNotice,
@@ -32,7 +32,7 @@ export function CaptureView({
     try {
       await api.captureStart();
       setMessage(
-        "Developer Capture started. Raw observations are now persisted locally.",
+        "Developer Capture is armed for every open or newly opened BGA table.",
       );
       onRefresh();
     } catch (error) {
@@ -47,11 +47,11 @@ export function CaptureView({
   const stop = async () => {
     setBusy(true);
     try {
-      const result = (await api.captureStop()) as { directory?: string };
+      const result: CaptureStatus = await api.captureStop();
       setMessage(
-        result.directory
-          ? `Capture saved to ${result.directory}`
-          : "Capture stopped.",
+        result.sessionCount
+          ? `Capture stopped. Saved ${result.sessionCount} table session${result.sessionCount === 1 ? "" : "s"}.`
+          : "Capture stopped without receiving any table events.",
       );
       onRefresh();
       loadSessions();
@@ -66,14 +66,18 @@ export function CaptureView({
 
   const exportPath = async () => {
     const result = await api.captureExport();
-    setMessage(result.sessionDirectory ?? result.message);
+    setMessage(
+      result.sessionDirectories.length
+        ? result.sessionDirectories.join(" | ")
+        : result.message,
+    );
   };
 
   return (
     <>
       <PageHeader
         title="Capture"
-        description="Opt-in raw session recording for evidence-backed parser development."
+        description="Opt-in raw recording across every open BGA table, stored as one session per table."
         actions={
           capture?.active ? (
             <button
@@ -89,7 +93,7 @@ export function CaptureView({
               className="button primary"
               type="button"
               onClick={() => void start()}
-              disabled={busy || !status?.latestContext}
+              disabled={busy || !status}
             >
               <Radio size={16} aria-hidden="true" /> Start
             </button>
@@ -101,29 +105,29 @@ export function CaptureView({
           <div className="section-heading">
             <h2>Recorder</h2>
             <StatusLabel tone={capture?.active ? "warn" : "muted"}>
-              {capture?.active ? "Recording raw data" : "Raw persistence off"}
+              {capture?.active ? "Recording all tables" : "Raw persistence off"}
             </StatusLabel>
           </div>
           <dl className="capture-details">
             <div>
-              <dt>Game</dt>
-              <dd>
-                {capture?.gameSlug ??
-                  status?.latestContext?.identity.gameSlug ??
-                  "—"}
-              </dd>
+              <dt>Scope</dt>
+              <dd>All BGA tables</dd>
             </div>
             <div>
-              <dt>Session</dt>
-              <dd>{capture?.sessionId ?? "—"}</dd>
+              <dt>Table sessions</dt>
+              <dd>{capture?.sessionCount ?? 0}</dd>
             </div>
             <div>
-              <dt>Events</dt>
+              <dt>Total events</dt>
               <dd>{capture?.eventCount ?? 0}</dd>
             </div>
             <div>
-              <dt>Directory</dt>
-              <dd>{capture?.directory ?? "Created when capture starts"}</dd>
+              <dt>Started</dt>
+              <dd>
+                {capture?.startedAt
+                  ? new Date(capture.startedAt).toLocaleString()
+                  : "—"}
+              </dd>
             </div>
           </dl>
           <p className="privacy-warning">
@@ -140,8 +144,8 @@ export function CaptureView({
               className="button icon-button"
               type="button"
               onClick={() => void exportPath()}
-              title="Show latest capture path"
-              aria-label="Show latest capture path"
+              title="Show capture directories"
+              aria-label="Show capture directories"
             >
               <Download size={17} aria-hidden="true" />
             </button>
@@ -151,7 +155,10 @@ export function CaptureView({
               {sessions.map((session) => (
                 <div className="session-row" key={session.sessionId}>
                   <time>{new Date(session.startedAt).toLocaleString()}</time>
-                  <strong>{session.identity.gameSlug}</strong>
+                  <strong>
+                    {session.identity.gameSlug} · table{" "}
+                    {session.identity.tableId ?? "—"}
+                  </strong>
                   <span>{session.eventCount} events</span>
                   <span>{session.status}</span>
                 </div>
