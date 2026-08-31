@@ -1,0 +1,27 @@
+{
+  "name": "@bga-ai-coach/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup src/index.ts src/cli/replay.ts --format esm --target node22 --out-dir dist --sourcemap --clean",
+    "start": "node dist/index.js",
+    "replay": "tsx src/cli/replay.ts"
+  },
+  "dependencies": {
+    "@bga-ai-coach/core": "workspace:*",
+    "@bga-ai-coach/mod-arnak": "workspace:*",
+    "@bga-ai-coach/mod-sdk": "workspace:*",
+    "@bga-ai-coach/protocol": "workspace:*",
+    "@bga-ai-coach/rag": "workspace:*",
+    "@fastify/cors": "^11.1.0",
+    "@fastify/websocket": "^11.2.0",
+    "fastify": "^5.6.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "tsup": "^8.5.0"
+  }
+}

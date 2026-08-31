@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.vite/
+.data/
+coverage/
+*.log
+.DS_Store
+
+sessions/**
+!sessions/.gitkeep
+
+apps/userscript/dist/
+apps/devtools/dist/
+apps/server/dist/

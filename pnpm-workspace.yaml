@@ -1,0 +1,7 @@
+packages:
+  - apps/*
+  - packages/*
+  - mods/*
+
+allowBuilds:
+  esbuild: true

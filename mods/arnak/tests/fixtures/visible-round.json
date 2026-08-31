@@ -1,0 +1,22 @@
+{
+  "provenance": "synthetic",
+  "purpose": "Framework-only fixture. It does not validate undocumented BGA field names.",
+  "context": {
+    "identity": {
+      "platform": "bga",
+      "gameSlug": "arnak",
+      "displayName": "Lost Ruins of Arnak",
+      "tableId": "fixture-table",
+      "playerId": "fixture-player",
+      "locale": "en"
+    },
+    "visiblePage": {
+      "title": "Lost Ruins of Arnak",
+      "text": "Round 2\nActive player: Ada\nChoose an action from the visible table controls.",
+      "fields": {
+        "unverified-resource-widget": "3"
+      }
+    },
+    "recentEvents": []
+  }
+}

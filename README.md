@@ -1,0 +1,244 @@
+# BGA AI Coach
+
+> We want players to spend less time fighting rulebooks and more time enjoying board games.
+
+BGA AI Coach is a local-first, open-source **rules tutor and learning assistant** for
+[Board Game Arena](https://boardgamearena.com/). It observes only what the current browser page
+can already show, builds a searchable local rules index, and offers rules explanations, state
+summaries, and gentle beginner hints.
+
+The first enhanced game is **Lost Ruins of Arnak / 阿纳克神庙**, while Generic Mode is designed
+to remain useful for any BGA game without a dedicated integration.
+
+This is an independent community project. It is **not affiliated with, endorsed by, or officially
+authorized by Board Game Arena** or any game publisher.
+
+## Fair Play & Intended Use
+
+BGA AI Coach is designed as a **rules tutor and learning assistant**.
+
+Its purpose is to help players:
+
+- learn unfamiliar board games faster;
+- understand rules and icons;
+- recall relevant rules during play;
+- reduce onboarding friction;
+- focus on enjoying the game.
+
+It is **not designed to automate gameplay, exploit hidden information, or provide unfair
+competitive advantages**.
+
+The project should not:
+
+- automatically perform game actions;
+- modify BGA game requests or responses;
+- expose information the current player is not normally allowed to see;
+- impersonate players or operate autonomous BGA accounts;
+- be used to cheat in ranked or competitive games.
+
+Users are responsible for following Board Game Arena's current Terms of Service and Fair Play
+rules. When in doubt, use the Coach for learning, friendly games, solo play, or post-game analysis
+rather than competitive advantage.
+
+> 本项目的目的，是降低桌游学习门槛，让玩家更快理解规则并享受游戏乐趣，而不是利用 AI 在竞技对局中作弊、自动操作或刷分。
+
+See [docs/fair-play.md](docs/fair-play.md) for the project policy and contribution boundaries.
+
+## Why
+
+Modern board games often front-load a large rulebook, unfamiliar iconography, and many exceptions.
+Pausing a live table to search a PDF is frustrating, but asking an automated agent to choose moves
+crosses a different line. BGA AI Coach keeps the useful middle: explain the rule that matters now,
+show what just changed, and leave the decision to the player.
+
+## Screenshots
+
+> Screenshots will be added after the first real BGA capture has been reviewed and redacted. The
+> current DevTools UI is available locally at `http://127.0.0.1:43128` during development.
+
+## Architecture
+
+```text
+BGA Browser Page
+      |
+      | thin, read-only userscript
+      v
+BGA AI Coach Local Server (127.0.0.1:43127)
+      |
+      +-- Generic Game Context
+      +-- Rule Discovery + SQLite FTS5
+      +-- Visibility Filter
+      +-- OpenAI-compatible LLM Provider
+      +-- Opt-in Session Capture
+      +-- Offline Replay
+      `-- Optional Game Mods
+```
+
+The browser integration copies observable data from the normal BGA flow. It never modifies a
+request or response, automatically clicks, submits actions, or calls extra game-state endpoints.
+Before any context reaches an LLM provider it passes through an explicit visibility filter.
+
+More detail: [architecture](docs/architecture.md) and
+[BGA protocol notes](docs/bga-protocol-notes.md).
+
+## Quick Start
+
+Requirements: Node.js 22.5 or newer and pnpm 9 or newer.
+
+```bash
+git clone https://github.com/Yuiffy/bga-ai-coach.git
+cd bga-ai-coach
+pnpm install
+pnpm dev
+```
+
+Development services:
+
+- Local API and WebSocket: `http://127.0.0.1:43127`
+- DevTools: `http://127.0.0.1:43128`
+- Userscript development output: `apps/userscript/dist/bga-ai-coach.user.js`
+
+The API binds to loopback only by default. Change `BGA_COACH_HOST` only when you understand that
+doing so can expose local session data and provider credentials.
+
+## Userscript Installation
+
+1. Install Tampermonkey or another compatible userscript manager.
+2. Run `pnpm build` or keep `pnpm dev` running.
+3. Open `apps/userscript/dist/bga-ai-coach.user.js` in the browser and approve installation.
+4. Open a BGA game table. A small Coach button appears at the lower-right edge.
+
+The userscript identifies the game/table/player, observes the current visible page and existing
+`fetch`/XHR results without changing them, sends events only to localhost, and renders the compact
+Coach panel. It does not contain or receive the configured LLM API key.
+
+## LLM Settings
+
+Open DevTools, select **Settings**, and configure:
+
+- Base URL, such as `http://127.0.0.1:11434` or another OpenAI-compatible endpoint;
+- API key, if the provider requires one;
+- model name.
+
+The server uses the compatible `POST /v1/chat/completions` shape. BGA AI Coach does not require an
+OpenAI-operated service. Settings remain in the local SQLite database; API keys are masked by all
+read APIs and are never injected into the BGA page.
+
+## Generic Mode
+
+Every recognized game starts in Generic Mode, even when no Mod exists. It can:
+
+- identify the game, table, locale, and current player when observable;
+- inspect bounded visible page text and visible actions;
+- keep a redacted recent-event timeline;
+- discover and index an available BGA Game Help, wiki, or supplied rules source;
+- search rules with SQLite FTS5/BM25;
+- answer rules questions and summarize safe visible context.
+
+If discovery cannot verify a usable page, the UI says **No rule source found.** A future release will
+add first-class PDF/Markdown import; V0.1 already exposes a manual HTML/text source API.
+
+## Game Mods
+
+Mods are optional, capability-based packages under `mods/<gameSlug>/`:
+
+```text
+No Mod       -> Generic Mode
+Rules Mod    -> improved sources and terminology
+Parser Mod   -> verified state interpretation
+Derived Facts -> explainable, deterministic observations
+Strategy Mod -> optional teaching prompts (never automatic play)
+```
+
+No capability is required. A missing or incomplete Mod must not disable Generic Mode.
+
+`mods/arnak` is deliberately conservative: it currently recognizes only normalized, visible facts
+covered by repository fixtures. Raw BGA field names will be added only after an opt-in capture is
+reviewed. The project does not pretend that synthetic fixtures validate undocumented protocol
+fields.
+
+## Developer Capture
+
+Raw capture is **off by default**. In DevTools, open **Capture**, choose **Start Capture**, play
+normally, then choose **Stop**. The server writes:
+
+```text
+sessions/<gameSlug>/<session-id>/
+  manifest.json
+  initial/raw.json
+  initial/safe.json
+  events/000001.json
+  snapshots/000001.json
+  timeline.jsonl
+```
+
+Where possible, DOM observations contain both the previous and current visible field map, plus a
+`changedVisibleFields` diff. Captures can contain personal or table data. Review and redact them
+before sharing or committing.
+
+## Replay
+
+Replay a captured directory without opening BGA:
+
+```bash
+pnpm replay -- sessions/<gameSlug>/<session-id>
+```
+
+The DevTools **Replay** tab can load any session beneath the configured local sessions directory and
+step through raw event metadata, safe state, and current Mod state.
+
+## Developing a New Game Mod
+
+1. Record and redact a representative session.
+2. Run the workflow in [`skills/create-bga-game-mod/SKILL.md`](skills/create-bga-game-mod/SKILL.md).
+3. Add `mods/<gameSlug>/` with only evidence-backed capabilities.
+4. Add replay fixture tests for every interpreted field.
+5. Mark uncertain fields as `unknown` or `TODO` instead of guessing.
+
+See [mod development](docs/mod-development.md) for interfaces, fixtures, and review criteria.
+
+## Privacy
+
+By default:
+
+- observed game data is sent only from the BGA tab to the local Coach Server;
+- raw events are not persisted unless Developer Capture is explicitly enabled;
+- after AI features are enabled, only filtered context is sent to the user-configured LLM provider;
+- nothing is uploaded to a server operated by this project's authors.
+
+V0.1 has no hosted service, cloud account, telemetry, or account sync. Provider privacy terms still
+apply to requests the user chooses to send.
+
+## Limitations
+
+V0.1 intentionally does not include:
+
+- automatic moves, clicks, or BGA request submission;
+- best-move search, bot accounts, table creation, or matchmaking;
+- access to hidden or extra game state;
+- complete support for every BGA game or a complete Arnak parser;
+- a vector database or mandatory embeddings;
+- cloud accounts, sync, SaaS, payments, or mobile support.
+
+Automatic rules discovery is best-effort because BGA games do not share one guaranteed public rules
+URL. Unknown fields are discarded in Generic Mode rather than sent to an LLM.
+
+## Contributing
+
+Contributions are welcome when they preserve the read-only, learning-first boundary. Include tests
+and evidence for new protocol fields, document the source and license of third-party material, and
+never commit captured personal data, copyrighted rulebook text without permission, or provider
+credentials.
+
+Before opening a change:
+
+```bash
+pnpm check
+```
+
+## License
+
+Code in this repository is licensed under the permissive [MIT License](LICENSE). Game names,
+artwork, rules, and Board Game Arena trademarks belong to their respective owners and are not
+included under the project's code license. See the
+[third-party license review](docs/third-party-licenses.md) for the current dependency audit.

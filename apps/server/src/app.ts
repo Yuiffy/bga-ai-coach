@@ -1,0 +1,428 @@
+import cors from "@fastify/cors";
+import websocket from "@fastify/websocket";
+import Fastify, { type FastifyInstance } from "fastify";
+import { z } from "zod";
+
+import { GenericContextStore, ModRegistry } from "@bga-ai-coach/core";
+import arnakMod from "@bga-ai-coach/mod-arnak";
+import {
+  CoachAskRequestSchema,
+  GameIdentitySchema,
+  ObservedEventEnvelopeSchema,
+  VisiblePageSnapshotSchema,
+} from "@bga-ai-coach/protocol";
+import { RuleStore } from "@bga-ai-coach/rag";
+
+import type { ServerConfig } from "./config.js";
+import { CaptureService } from "./services/capture-service.js";
+import { CoachService } from "./services/coach-service.js";
+import {
+  OpenAICompatibleProvider,
+  ProviderNotConfiguredError,
+} from "./services/llm-provider.js";
+import { ReplayService } from "./services/replay-service.js";
+import { RuleDiscoveryService } from "./services/rule-discovery.js";
+import { SettingsStore } from "./services/settings-store.js";
+
+const VERSION = "0.1.0";
+
+export interface CoachServer {
+  app: FastifyInstance;
+  close(): Promise<void>;
+}
+
+export async function createCoachServer(
+  config: ServerConfig,
+): Promise<CoachServer> {
+  const app = Fastify({
+    logger: process.env.NODE_ENV !== "test",
+    bodyLimit: 3_000_000,
+    requestTimeout: 60_000,
+  });
+  const startedAt = Date.now();
+  const rules = new RuleStore(config.databasePath);
+  const settings = new SettingsStore(config.databasePath);
+  const contexts = new GenericContextStore();
+  const mods = new ModRegistry();
+  mods.register(arnakMod);
+  const capture = new CaptureService(config.sessionsDirectory);
+  const replay = new ReplayService(config.sessionsDirectory, mods);
+  const discovery = new RuleDiscoveryService(rules);
+  const provider = new OpenAICompatibleProvider(() => settings.getPrivate());
+  const coach = new CoachService({
+    contexts,
+    rules,
+    provider,
+    providerConfigured: () => {
+      const value = settings.getPrivate();
+      return Boolean(value.baseUrl && value.model);
+    },
+  });
+
+  await app.register(cors, {
+    origin(origin, callback) {
+      callback(null, isAllowedOrigin(origin));
+    },
+    methods: ["GET", "POST", "PUT", "OPTIONS"],
+    allowedHeaders: ["content-type"],
+  });
+  await app.register(websocket);
+
+  const sockets = new Set<{ readyState: number; send(data: string): void }>();
+  const publicStatus = () => {
+    const latest = contexts.latest();
+    const currentMod = latest ? mods.find(latest.identity.gameSlug) : undefined;
+    const modState = latest
+      ? mods.getState(latest.identity.gameSlug, latest.identity.tableId)
+      : undefined;
+    return {
+      version: VERSION,
+      startedAt,
+      connection: latest ? "connected" : "waiting",
+      contextCount: contexts.list().length,
+      latestContext: latest,
+      rules: latest ? rules.status(latest.identity.gameSlug) : undefined,
+      currentMod: currentMod
+        ? {
+            manifest: currentMod.manifest,
+            capabilities: capabilities(currentMod),
+            state: modState?.state,
+            unknownFields: modState?.unknownFields ?? [],
+          }
+        : undefined,
+      capture: capture.status(),
+      replay: replay.info(),
+      ai: settings.getPublic(),
+      privacy: {
+        localOnly: isLoopback(config.host),
+        rawPersistence: capture.status().active,
+      },
+    };
+  };
+  const broadcast = (type: string, payload: unknown) => {
+    const message = JSON.stringify({ type, payload });
+    for (const socket of sockets) {
+      if (socket.readyState === 1) socket.send(message);
+    }
+  };
+
+  app.get("/healthz", async () => ({ ok: true, version: VERSION }));
+  app.get("/api/status", async () => publicStatus());
+
+  app.get("/api/ws", { websocket: true }, (socket) => {
+    sockets.add(socket);
+    socket.send(JSON.stringify({ type: "status", payload: publicStatus() }));
+    socket.on("close", () => sockets.delete(socket));
+  });
+
+  app.post("/api/events", async (request, reply) => {
+    const parsed = ObservedEventEnvelopeSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+
+    let context = contexts.ingest(parsed.data);
+    const latestEvent = context.recentEvents.at(-1);
+    const modState = latestEvent ? mods.apply(context, latestEvent) : undefined;
+    if (modState?.visibilityClaims.length) {
+      context =
+        contexts.setVisibilityClaims(
+          context.identity,
+          modState.visibilityClaims,
+        ) ?? context;
+    }
+    await capture.record(parsed.data, context, modState?.state);
+
+    if (rules.status(context.identity.gameSlug).status === "missing") {
+      void discovery
+        .discover(context.identity, context.visiblePage)
+        .then((result) => broadcast("rules", result))
+        .catch(() => undefined);
+    }
+    const response = {
+      accepted: true,
+      context,
+      mod: modState
+        ? {
+            manifest: modState.mod.manifest,
+            state: modState.state,
+            unknownFields: modState.unknownFields,
+          }
+        : undefined,
+      capture: capture.status(),
+    };
+    broadcast("context", response);
+    return response;
+  });
+
+  app.get("/api/context", async () => ({
+    latest: contexts.latest(),
+    contexts: contexts.list(),
+  }));
+
+  app.get("/api/events", async () => ({
+    identity: contexts.latest()?.identity,
+    events: contexts.latest()?.recentEvents ?? [],
+  }));
+
+  app.get("/api/games/:slug/rules", async (request, reply) => {
+    const slug = parseSlug((request.params as { slug?: string }).slug);
+    if (!slug) return reply.code(400).send({ error: "Invalid game slug." });
+    return {
+      ...rules.status(slug),
+      sources: rules.listSources(slug),
+      message:
+        rules.status(slug).status === "missing"
+          ? "No rule source found."
+          : undefined,
+    };
+  });
+
+  app.post("/api/rules/discover", async (request, reply) => {
+    const schema = z.object({
+      identity: GameIdentitySchema,
+      visiblePage: VisiblePageSnapshotSchema.optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    const result = await discovery.discover(
+      parsed.data.identity,
+      parsed.data.visiblePage,
+    );
+    broadcast("rules", result);
+    return result;
+  });
+
+  app.post("/api/rules/search", async (request, reply) => {
+    const schema = z.object({
+      gameSlug: GameIdentitySchema.shape.gameSlug,
+      query: z.string().trim().min(1).max(4_000),
+      topK: z.number().int().min(1).max(20).optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    return {
+      query: parsed.data.query,
+      chunks: rules.searchRules(
+        parsed.data.gameSlug,
+        parsed.data.query,
+        parsed.data.topK ?? 6,
+      ),
+    };
+  });
+
+  app.post("/api/rules/sources", async (request, reply) => {
+    const schema = z.object({
+      gameSlug: GameIdentitySchema.shape.gameSlug,
+      title: z.string().trim().min(1).max(500),
+      content: z.string().min(40).max(3_000_000),
+      format: z.enum(["html", "text"]).optional(),
+      language: z.string().max(20).optional(),
+      url: z.string().url().max(2_000).optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    const result = discovery.indexManualSource(parsed.data);
+    broadcast("rules", result);
+    return reply.code(201).send(result);
+  });
+
+  app.post("/api/coach/ask", async (request, reply) => {
+    const parsed = CoachAskRequestSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    try {
+      return await coach.ask(parsed.data);
+    } catch (error) {
+      if (error instanceof ProviderNotConfiguredError) {
+        return reply
+          .code(409)
+          .send({ error: error.message, code: "PROVIDER_NOT_CONFIGURED" });
+      }
+      throw error;
+    }
+  });
+
+  app.get("/api/settings/llm", async () => settings.getPublic());
+  app.put("/api/settings/llm", async (request, reply) => {
+    const schema = z.object({
+      baseUrl: z.union([z.string().url(), z.literal("")]),
+      model: z.string().max(200),
+      apiKey: z.string().max(10_000).optional(),
+      clearApiKey: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    const result = settings.update(parsed.data);
+    broadcast("settings", result);
+    return result;
+  });
+
+  app.get("/api/capture/status", async () => capture.status());
+  app.post("/api/capture/start", async (request, reply) => {
+    const schema = z.object({ identity: GameIdentitySchema.optional() });
+    const parsed = schema.safeParse(request.body ?? {});
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    const identity = parsed.data.identity ?? contexts.latest()?.identity;
+    if (!identity)
+      return reply
+        .code(409)
+        .send({ error: "Open a BGA table before starting capture." });
+    try {
+      const result = await capture.start(identity);
+      broadcast("capture", result);
+      return reply.code(201).send(result);
+    } catch (error) {
+      return reply.code(409).send({ error: errorMessage(error) });
+    }
+  });
+
+  app.post("/api/capture/stop", async (_request, reply) => {
+    try {
+      const result = await capture.stop();
+      broadcast("capture", result);
+      return result;
+    } catch (error) {
+      return reply.code(409).send({ error: errorMessage(error) });
+    }
+  });
+
+  app.get("/api/capture/sessions", async () => ({
+    sessions: await capture.listSessions(),
+  }));
+  app.get("/api/capture/export", async () => {
+    const status = capture.status();
+    return {
+      sessionDirectory: status.directory,
+      message: status.directory
+        ? "Capture is stored locally. Review and redact it before sharing."
+        : "No capture session is available.",
+    };
+  });
+
+  app.get("/api/replay", async () => replay.info());
+  app.post("/api/replay/load", async (request, reply) => {
+    const schema = z.object({
+      gameSlug: GameIdentitySchema.shape.gameSlug,
+      sessionId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    try {
+      const frame = await replay.load(
+        parsed.data.gameSlug,
+        parsed.data.sessionId,
+      );
+      broadcast("replay", replay.info());
+      return { manifest: replay.info().manifest, frame };
+    } catch (error) {
+      return reply.code(400).send({ error: errorMessage(error) });
+    }
+  });
+  app.post("/api/replay/step", async (_request, reply) => {
+    try {
+      const frame = replay.step();
+      broadcast("replay", replay.info());
+      return frame;
+    } catch (error) {
+      return reply.code(409).send({ error: errorMessage(error) });
+    }
+  });
+  app.post("/api/replay/reset", async (_request, reply) => {
+    try {
+      const frame = replay.reset();
+      broadcast("replay", replay.info());
+      return frame;
+    } catch (error) {
+      return reply.code(409).send({ error: errorMessage(error) });
+    }
+  });
+
+  app.get("/api/mods", async () => ({
+    mods: mods.list().map((mod) => ({
+      manifest: mod.manifest,
+      capabilities: capabilities(mod),
+    })),
+  }));
+
+  app.setErrorHandler((error, _request, reply) => {
+    app.log.error(error);
+    void reply
+      .code(500)
+      .send({ error: "Local server error.", detail: errorMessage(error) });
+  });
+
+  return {
+    app,
+    async close() {
+      for (const socket of sockets) {
+        try {
+          socket.send(JSON.stringify({ type: "shutdown" }));
+        } catch {
+          // Socket is already closing.
+        }
+      }
+      await app.close();
+      rules.close();
+      settings.close();
+    },
+  };
+}
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  try {
+    const url = new URL(origin);
+    if (url.protocol === "https:" && isBgaHost(url.hostname)) return true;
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      isLoopback(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isBgaHost(hostname: string): boolean {
+  const value = hostname.toLocaleLowerCase();
+  return (
+    value === "boardgamearena.com" || value.endsWith(".boardgamearena.com")
+  );
+}
+
+function isLoopback(hostname: string): boolean {
+  return (
+    hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1"
+  );
+}
+
+function parseSlug(value?: string): string | undefined {
+  return value && /^[a-z0-9][a-z0-9-]*$/.test(value) ? value : undefined;
+}
+
+function capabilities(mod: {
+  rules?: unknown;
+  parser?: unknown;
+  derived?: unknown;
+  strategy?: unknown;
+}): string[] {
+  return (["rules", "parser", "derived", "strategy"] as const).filter((key) =>
+    Boolean(mod[key]),
+  );
+}
+
+function validationError(error: z.ZodError): {
+  error: string;
+  issues: z.ZodIssue[];
+} {
+  return { error: "Invalid request.", issues: error.issues };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

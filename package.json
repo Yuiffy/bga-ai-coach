@@ -1,0 +1,43 @@
+{
+  "name": "bga-ai-coach",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local-first rules tutor and learning assistant for Board Game Arena.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yuiffy/bga-ai-coach.git"
+  },
+  "homepage": "https://github.com/Yuiffy/bga-ai-coach#readme",
+  "bugs": {
+    "url": "https://github.com/Yuiffy/bga-ai-coach/issues"
+  },
+  "packageManager": "pnpm@11.15.1",
+  "engines": {
+    "node": ">=22.5.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently --kill-others-on-fail --names server,devtools,userscript --prefix-colors green,cyan,yellow \"pnpm dev:server\" \"pnpm dev:devtools\" \"pnpm dev:userscript\"",
+    "dev:server": "pnpm --filter @bga-ai-coach/server dev",
+    "dev:devtools": "pnpm --filter @bga-ai-coach/devtools dev",
+    "dev:userscript": "pnpm --filter @bga-ai-coach/userscript dev",
+    "build": "pnpm -r --if-present build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "replay": "pnpm --filter @bga-ai-coach/server replay",
+    "format": "prettier --write .",
+    "check": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "@types/ws": "^8.18.1",
+    "concurrently": "^9.2.1",
+    "prettier": "^3.6.2",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

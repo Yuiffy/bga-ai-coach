@@ -1,0 +1,167 @@
+import { Download, Radio, Square } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { api } from "../api";
+import type { CaptureManifest, ServerStatus } from "../types";
+import {
+  EmptyState,
+  InlineNotice,
+  PageHeader,
+  StatusLabel,
+} from "../components/ui";
+
+export function CaptureView({
+  status,
+  onRefresh,
+}: {
+  status?: ServerStatus;
+  onRefresh(): void;
+}) {
+  const [sessions, setSessions] = useState<CaptureManifest[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string>();
+  const capture = status?.capture;
+
+  const loadSessions = () =>
+    void api.sessions().then((result) => setSessions(result.sessions));
+  useEffect(loadSessions, [capture?.active, capture?.eventCount]);
+
+  const start = async () => {
+    setBusy(true);
+    setMessage(undefined);
+    try {
+      await api.captureStart();
+      setMessage(
+        "Developer Capture started. Raw observations are now persisted locally.",
+      );
+      onRefresh();
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Could not start capture.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stop = async () => {
+    setBusy(true);
+    try {
+      const result = (await api.captureStop()) as { directory?: string };
+      setMessage(
+        result.directory
+          ? `Capture saved to ${result.directory}`
+          : "Capture stopped.",
+      );
+      onRefresh();
+      loadSessions();
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Could not stop capture.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportPath = async () => {
+    const result = await api.captureExport();
+    setMessage(result.sessionDirectory ?? result.message);
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="Capture"
+        description="Opt-in raw session recording for evidence-backed parser development."
+        actions={
+          capture?.active ? (
+            <button
+              className="button danger"
+              type="button"
+              onClick={() => void stop()}
+              disabled={busy}
+            >
+              <Square size={15} fill="currentColor" aria-hidden="true" /> Stop
+            </button>
+          ) : (
+            <button
+              className="button primary"
+              type="button"
+              onClick={() => void start()}
+              disabled={busy || !status?.latestContext}
+            >
+              <Radio size={16} aria-hidden="true" /> Start
+            </button>
+          )
+        }
+      />
+      <div className="view-enter">
+        <section className="section-block capture-state">
+          <div className="section-heading">
+            <h2>Recorder</h2>
+            <StatusLabel tone={capture?.active ? "warn" : "muted"}>
+              {capture?.active ? "Recording raw data" : "Raw persistence off"}
+            </StatusLabel>
+          </div>
+          <dl className="capture-details">
+            <div>
+              <dt>Game</dt>
+              <dd>
+                {capture?.gameSlug ??
+                  status?.latestContext?.identity.gameSlug ??
+                  "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Session</dt>
+              <dd>{capture?.sessionId ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>Events</dt>
+              <dd>{capture?.eventCount ?? 0}</dd>
+            </div>
+            <div>
+              <dt>Directory</dt>
+              <dd>{capture?.directory ?? "Created when capture starts"}</dd>
+            </div>
+          </dl>
+          <p className="privacy-warning">
+            Captures may contain player names, table identifiers, chat, or other
+            visible data. Review and redact before sharing.
+          </p>
+          {message ? <InlineNotice>{message}</InlineNotice> : null}
+        </section>
+
+        <section className="section-block">
+          <div className="section-heading">
+            <h2>Local sessions</h2>
+            <button
+              className="button icon-button"
+              type="button"
+              onClick={() => void exportPath()}
+              title="Show latest capture path"
+              aria-label="Show latest capture path"
+            >
+              <Download size={17} aria-hidden="true" />
+            </button>
+          </div>
+          {sessions.length ? (
+            <div className="session-list">
+              {sessions.map((session) => (
+                <div className="session-row" key={session.sessionId}>
+                  <time>{new Date(session.startedAt).toLocaleString()}</time>
+                  <strong>{session.identity.gameSlug}</strong>
+                  <span>{session.eventCount} events</span>
+                  <span>{session.status}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState>No local capture sessions.</EmptyState>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}
