@@ -147,4 +147,109 @@ describe("Capture and Replay", () => {
       true,
     );
   });
+
+  it("builds a cross-event raw-to-visual learning journal only during Developer Capture", async () => {
+    directory = await mkdtemp(join(tmpdir(), "bga-coach-learning-"));
+    const capture = new CaptureService(directory);
+    const identity: GameIdentity = {
+      platform: "bga",
+      gameSlug: "yro",
+      tableId: "42",
+      playerId: "7",
+    };
+    const emptySafe: GenericGameContext = {
+      identity,
+      visiblePage: {},
+      recentEvents: [],
+    };
+
+    await capture.record(
+      {
+        identity,
+        timestamp: 1,
+        source: "initial",
+        raw: { card: { id: 53, type_arg: 104, name: "Moon Priestess" } },
+      },
+      emptySafe,
+    );
+    expect(await capture.listSessions()).toEqual([]);
+
+    await capture.start();
+    await capture.record(
+      {
+        identity,
+        timestamp: 2,
+        source: "initial",
+        raw: { card: { id: 53, type_arg: 104, name: "Moon Priestess" } },
+      },
+      emptySafe,
+    );
+    const visualSafe: GenericGameContext = {
+      identity,
+      visiblePage: {
+        visuals: [
+          {
+            key: "yroCard-53-front",
+            id: "yroCard-53-front",
+            asset: {
+              kind: "background",
+              url: "https://x.boardgamearena.net/data/yro/Cards.jpg",
+              sprite: { columns: 10, rows: 6, column: 5, row: 0 },
+            },
+          },
+        ],
+      },
+      recentEvents: [],
+    };
+    await capture.record(
+      {
+        identity,
+        timestamp: 3,
+        source: "dom",
+        visibleAfter: visualSafe.visiblePage,
+      },
+      visualSafe,
+    );
+    const stopped = await capture.stop();
+    const [session] = stopped.sessions;
+    const lines = (
+      await readFile(
+        join(session!.directory, "learning", "evidence.jsonl"),
+        "utf8",
+      )
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "raw-entity",
+          entity: expect.objectContaining({
+            instanceId: 53,
+            typeArg: 104,
+            name: "Moon Priestess",
+            rawPaths: ["$.card"],
+          }),
+        }),
+        expect.objectContaining({
+          kind: "visual-correlation",
+          sequence: 2,
+          matchedBy: expect.arrayContaining(["instance-id"]),
+          visual: expect.objectContaining({
+            key: "yroCard-53-front",
+            asset: expect.objectContaining({
+              sprite: { columns: 10, rows: 6, column: 5, row: 0 },
+            }),
+          }),
+        }),
+      ]),
+    );
+    const manifest = JSON.parse(
+      await readFile(join(session!.directory, "manifest.json"), "utf8"),
+    ) as { learningEvidenceCount: number; learningJournal: string };
+    expect(manifest.learningEvidenceCount).toBe(lines.length);
+    expect(manifest.learningJournal).toBe("learning/evidence.jsonl");
+  });
 });

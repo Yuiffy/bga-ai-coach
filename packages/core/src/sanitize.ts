@@ -100,13 +100,109 @@ function sanitizeVisiblePage(value?: VisiblePageSnapshot): VisiblePageSnapshot {
       url: link.url.slice(0, 2_000),
     }));
 
+  const visuals = value.visuals
+    ?.slice(0, 240)
+    .flatMap((visual) => {
+      const url = safeBgaAssetUrl(visual.asset.url);
+      if (!url) return [];
+      const data: Record<string, string> = {};
+      for (const [key, item] of Object.entries(visual.data ?? {}).slice(
+        0,
+        20,
+      )) {
+        if (BLOCKED_KEY.test(key)) continue;
+        data[boundString(key, 120)] = boundString(item, 500);
+      }
+      return [
+        {
+          key: boundString(visual.key, 240),
+          ...(visual.tag ? { tag: boundString(visual.tag, 40) } : {}),
+          ...(visual.id ? { id: boundString(visual.id, 200) } : {}),
+          ...(visual.containerId
+            ? { containerId: boundString(visual.containerId, 200) }
+            : {}),
+          ...(visual.classes?.length
+            ? {
+                classes: visual.classes
+                  .slice(0, 16)
+                  .map((item) => boundString(item, 120))
+                  .filter(Boolean),
+              }
+            : {}),
+          ...(visual.text ? { text: boundString(visual.text, 500) } : {}),
+          ...(visual.label ? { label: boundString(visual.label, 500) } : {}),
+          ...(Object.keys(data).length ? { data } : {}),
+          ...(visual.box
+            ? {
+                box: {
+                  x: visual.box.x,
+                  y: visual.box.y,
+                  width: visual.box.width,
+                  height: visual.box.height,
+                },
+              }
+            : {}),
+          asset: {
+            kind: visual.asset.kind,
+            url,
+            ...(visual.asset.backgroundPosition
+              ? {
+                  backgroundPosition: boundString(
+                    visual.asset.backgroundPosition,
+                    200,
+                  ),
+                }
+              : {}),
+            ...(visual.asset.backgroundSize
+              ? {
+                  backgroundSize: boundString(visual.asset.backgroundSize, 200),
+                }
+              : {}),
+            ...(visual.asset.naturalWidth !== undefined
+              ? { naturalWidth: visual.asset.naturalWidth }
+              : {}),
+            ...(visual.asset.naturalHeight !== undefined
+              ? { naturalHeight: visual.asset.naturalHeight }
+              : {}),
+            ...(visual.asset.sprite
+              ? { sprite: { ...visual.asset.sprite } }
+              : {}),
+          },
+        },
+      ];
+    })
+    .filter((visual) => visual.key.length > 0);
+
   return {
     ...(value.title ? { title: boundString(value.title, 500) } : {}),
     ...(value.text ? { text: boundString(value.text) } : {}),
     ...(actions?.length ? { actions } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(ruleLinks?.length ? { ruleLinks } : {}),
+    ...(visuals?.length ? { visuals } : {}),
   };
+}
+
+function safeBgaAssetUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    const hostname = url.hostname.toLocaleLowerCase();
+    if (
+      url.protocol !== "https:" ||
+      (hostname !== "boardgamearena.com" &&
+        !hostname.endsWith(".boardgamearena.com") &&
+        hostname !== "boardgamearena.net" &&
+        !hostname.endsWith(".boardgamearena.net"))
+    )
+      return undefined;
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 export function sanitizeVisibilityClaims(

@@ -7,8 +7,9 @@ BGA AI Coach is a local-first, open-source **rules tutor and learning assistant*
 can already show, builds a local rule bundle, and offers persistent conversations for rules
 explanations, state summaries, and gentle beginner hints.
 
-The first enhanced game is **Lost Ruins of Arnak / 阿纳克神庙**, while Generic Mode is designed
-to remain useful for any BGA game without a dedicated integration.
+The first capture-verified game is **YRO**, while **Lost Ruins of Arnak / 阿纳克神庙** remains a
+conservative visible-text scaffold. Generic Mode is designed to remain useful for any BGA game
+without a dedicated integration.
 
 This is an independent community project. It is **not affiliated with, endorsed by, or officially
 authorized by Board Game Arena** or any game publisher.
@@ -131,6 +132,7 @@ Every recognized game starts in Generic Mode, even when no Mod exists. It can:
 
 - identify the game, table, locale, and current player when observable;
 - inspect bounded visible page text and visible actions;
+- retain exposed card/tile/token asset URLs, DOM identifiers, and sprite-sheet crop coordinates;
 - keep a redacted recent-event timeline;
 - discover and index an available BGA Game Help, wiki, or supplied rules source;
 - supply the complete normalized rule bundle as a stable prompt prefix;
@@ -154,10 +156,21 @@ Strategy Mod -> optional teaching prompts (never automatic play)
 
 No capability is required. A missing or incomplete Mod must not disable Generic Mode.
 
+`mods/yro` is capture-verified. It joins card instance IDs and `type_arg` definitions with visible
+DOM cards and YRO's 10 by 6 sprite sheet, translates notification history into readable operations,
+and builds a deterministic VP ledger. Its Parser declares `requiresRawObservation: true`, so only
+YRO game-action and notification responses are read in normal mode. The Parser's raw input remains
+local and transient; only explicit public/current-player visibility claims can reach the Coach.
+
 `mods/arnak` is deliberately conservative: it currently recognizes only normalized, visible facts
 covered by repository fixtures. Raw BGA field names will be added only after an opt-in capture is
 reviewed. The project does not pretend that synthetic fixtures validate undocumented protocol
 fields.
+
+Generic Mode does not continuously upload whole-page screenshots. Structured DOM facts and
+asset/sprite references are cheaper, stable across layout changes, and can identify cards hidden
+behind hover-only enlargements. A future explicit, on-demand screenshot can supplement this data
+when visual layout itself matters, but it should not replace parsing or become a background stream.
 
 ## Developer Capture
 
@@ -174,12 +187,16 @@ sessions/<gameSlug>/<session-id>/
   events/000001.json
   snapshots/000001.json
   timeline.jsonl
+  learning/evidence.jsonl
 ```
 
 Where possible, DOM observations contain both the previous and current visible field map, plus a
 `changedVisibleFields` diff. Captures can contain personal or table data. Review and redact them
 before sharing or committing. Developer Capture records structured page and network observations;
-it does not produce screen-recording video.
+it does not produce screen-recording video. The learning journal incrementally records candidate
+raw entities (`id`, `type_arg`, `name`, and JSON path) and later correlations with visible element
+IDs, BGA assets, and sprite crops. It is evidence for the Mod workflow, not self-modifying runtime
+code.
 
 ## Replay
 
@@ -207,6 +224,8 @@ See [mod development](docs/mod-development.md) for interfaces, fixtures, and rev
 By default:
 
 - observed game data is sent only from the BGA tab to the local Coach Server;
+- only Mods that explicitly require verified raw observation can read bounded game/notification
+  responses in normal mode;
 - raw events are not persisted unless Developer Capture is explicitly enabled;
 - after AI features are enabled, only filtered context is sent to the user-configured LLM provider;
 - nothing is uploaded to a server operated by this project's authors.

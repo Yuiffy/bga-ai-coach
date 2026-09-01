@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { GenericContextStore, ModRegistry } from "@bga-ai-coach/core";
 import arnakMod from "@bga-ai-coach/mod-arnak";
+import yroMod from "@bga-ai-coach/mod-yro";
 import {
   CoachAskRequestSchema,
   GameIdentitySchema,
@@ -51,6 +52,7 @@ export async function createCoachServer(
   const contexts = new GenericContextStore();
   const mods = new ModRegistry();
   mods.register(arnakMod);
+  mods.register(yroMod);
   const capture = new CaptureService(config.sessionsDirectory);
   const replay = new ReplayService(config.sessionsDirectory, mods);
   const discovery = new RuleDiscoveryService(rules);
@@ -96,14 +98,22 @@ export async function createCoachServer(
             capabilities: capabilities(currentMod),
             state: modState?.state,
             unknownFields: modState?.unknownFields ?? [],
+            eventSummaries: modState?.eventSummaries ?? [],
           }
         : undefined,
       capture: capture.status(),
       replay: replay.info(),
       ai: settings.getPublic(),
+      observation: {
+        rawForGameSlugs: mods
+          .list()
+          .filter((mod) => mod.parser?.requiresRawObservation === true)
+          .map((mod) => mod.manifest.gameSlug),
+      },
       privacy: {
         localOnly: isLoopback(config.host),
         rawPersistence: capture.status().active,
+        rawLocalParsing: currentMod?.parser?.requiresRawObservation === true,
       },
     };
   };
@@ -130,7 +140,17 @@ export async function createCoachServer(
 
     let context = contexts.ingest(parsed.data);
     const latestEvent = context.recentEvents.at(-1);
-    const modState = latestEvent ? mods.apply(context, latestEvent) : undefined;
+    const modState = latestEvent
+      ? mods.apply(context, latestEvent, parsed.data)
+      : undefined;
+    if (latestEvent && modState?.eventSummaries.length) {
+      context =
+        contexts.setEventSummary(
+          context.identity,
+          latestEvent.id,
+          modState.eventSummaries.slice(-6).join(" | "),
+        ) ?? context;
+    }
     if (modState?.visibilityClaims.length) {
       context =
         contexts.setVisibilityClaims(
@@ -154,6 +174,7 @@ export async function createCoachServer(
             manifest: modState.mod.manifest,
             state: modState.state,
             unknownFields: modState.unknownFields,
+            eventSummaries: modState.eventSummaries,
           }
         : undefined,
       capture: capture.status(),

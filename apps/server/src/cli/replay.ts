@@ -1,27 +1,40 @@
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
-import arnakMod, { type ArnakState } from "@bga-ai-coach/mod-arnak";
+import arnakMod from "@bga-ai-coach/mod-arnak";
+import type { ParserMod } from "@bga-ai-coach/mod-sdk";
+import yroMod from "@bga-ai-coach/mod-yro";
 import type { GenericEvent } from "@bga-ai-coach/protocol";
 
 import { loadReplayBundle } from "../services/replay-service.js";
+import { replayDirectoryArgument } from "./replay-arguments.js";
 
-const directoryArgument = process.argv[2];
+const directoryArgument = replayDirectoryArgument(process.argv.slice(2));
 if (!directoryArgument) {
   console.error("Usage: pnpm replay -- <session-directory>");
   process.exitCode = 1;
 } else {
-  const bundle = await loadReplayBundle(resolve(directoryArgument));
-  const parser =
-    bundle.manifest.identity.gameSlug === "arnak" ? arnakMod.parser : undefined;
-  let modState: ArnakState | undefined;
+  const launchDirectory = process.env.INIT_CWD ?? process.cwd();
+  const replayDirectory = isAbsolute(directoryArgument)
+    ? directoryArgument
+    : resolve(launchDirectory, directoryArgument);
+  const bundle = await loadReplayBundle(replayDirectory);
+  const parser = (
+    bundle.manifest.identity.gameSlug === "arnak"
+      ? arnakMod.parser
+      : bundle.manifest.identity.gameSlug === "yro"
+        ? yroMod.parser
+        : undefined
+  ) as ParserMod<unknown> | undefined;
+  let modState: unknown;
 
   console.log(
     `Replay ${bundle.manifest.sessionId}: ${bundle.manifest.identity.gameSlug}, ${bundle.events.length} events`,
   );
   for (const [index, event] of bundle.events.entries()) {
     if (parser && event.safe) {
+      const observation = parser.requiresRawObservation ? event : undefined;
       if (modState === undefined)
-        modState = parser.createInitialState(event.safe).state;
+        modState = parser.createInitialState(event.safe, observation).state;
       else {
         const genericEvent: GenericEvent = {
           id: event.id,
@@ -30,7 +43,12 @@ if (!directoryArgument) {
           ...(event.eventName ? { eventName: event.eventName } : {}),
           ...(event.endpoint ? { endpoint: event.endpoint } : {}),
         };
-        modState = parser.applyEvent(modState, genericEvent, event.safe).state;
+        modState = parser.applyEvent(
+          modState,
+          genericEvent,
+          event.safe,
+          observation,
+        ).state;
       }
     }
     const changeCount = event.changedVisibleFields?.length ?? 0;

@@ -1,6 +1,7 @@
 import type {
   GenericEvent,
   GenericGameContext,
+  ObservedEventEnvelope,
   RulesSource,
   VisibilityClaim,
 } from "@bga-ai-coach/protocol";
@@ -23,14 +24,20 @@ export interface ParserResult<TState> {
   state: TState;
   visibilityClaims?: VisibilityClaim[];
   unknownFields?: string[];
+  eventSummaries?: string[];
 }
 
 export interface ParserMod<TState> {
-  createInitialState(context: GenericGameContext): ParserResult<TState>;
+  requiresRawObservation?: boolean;
+  createInitialState(
+    context: GenericGameContext,
+    observation?: ObservedEventEnvelope,
+  ): ParserResult<TState>;
   applyEvent(
     state: TState,
     event: GenericEvent,
     context: GenericGameContext,
+    observation?: ObservedEventEnvelope,
   ): ParserResult<TState>;
 }
 

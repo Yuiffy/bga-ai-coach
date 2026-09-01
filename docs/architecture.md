@@ -13,11 +13,12 @@ extensible, and then intelligent. A game without a Mod must still have useful ru
 ┌──────────────────────────▼───────────────────────────────┐
 │ Local server (127.0.0.1:43127)                          │
 │                                                        │
-│ Event intake -> sanitizer -> generic context -> Mod     │
-│       │              │              │           │       │
-│       │              └──── AI boundary          │       │
-│       ├──── opt-in capture                       │       │
-│       └──── recent event buffer                  │       │
+│ Event intake -> sanitizer -> generic context             │
+│       │              │              │                   │
+│       │              └──── AI boundary                  │
+│       ├──── verified local Mod parser -> safe claims    │
+│       ├──── opt-in capture + learning evidence          │
+│       └──── recent safe event buffer                    │
 │                                                        │
 │ Rule discovery -> HTML chunker -> full rule bundle     │
 │ SQLite conversations -> stable prompt prefix -> Coach  │
@@ -38,7 +39,10 @@ alter payloads, automate UI, or hold provider credentials.
 
 Incoming page data is untrusted. Runtime schemas bound strings, event counts, and payload sizes. The
 generic sanitizer copies allowlisted identity/visible fields and rejects unknown raw state. Raw data
-can be written only while an explicit capture is active.
+can be written only while an explicit capture is active. A Mod must explicitly declare
+`parser.requiresRawObservation` before it can receive raw input in normal mode. The userscript then
+reads only same-game action endpoints and BGA notification endpoints; chat, table metadata,
+analytics, other games, and lookalike hosts are excluded.
 
 ### AI egress
 
@@ -53,7 +57,8 @@ BGA tab or DevTools read from recovering the stored API key.
 - `packages/core`: generic sanitizer, context store, Mod registry, visible diff, and replay model.
 - `packages/rag`: rule extraction, semantic chunking, and SQLite-backed rule bundles.
 - `packages/mod-sdk`: optional capability interfaces and helpers for game Mods.
-- `mods/arnak`: first conservative enhanced game package.
+- `mods/arnak`: conservative visible-text parser scaffold.
+- `mods/yro`: capture-verified card, operation, score, and sprite mapping.
 - `apps/server`: loopback API, capture persistence, rule discovery, AI adapter, and WebSocket state.
 - `apps/userscript`: thin read-only observation and Coach UI layer.
 - `apps/devtools`: local inspection, capture, replay, rule, Mod, and settings workspace.
@@ -61,21 +66,33 @@ BGA tab or DevTools read from recovering the stored API key.
 ## Data flow
 
 1. The userscript detects identity and posts an initial visible observation.
-2. Transport observers copy response bodies asynchronously from `response.clone()` or XHR load
-   events. The original browser objects are never replaced with parsed data.
+2. Transport observers preserve original browser behavior. They copy response bodies only for an
+   opted-in Developer Capture or a raw-enabled Mod's allowlisted game/notification endpoint.
 3. The server validates the envelope. Production memory keeps only sanitized metadata and bounded
    visible context.
 4. If capture is active, the unmodified observed payload is written locally with its safe form and
-   visible-state diff.
-5. The active Mod receives safe context/events only. Missing capabilities fall back to Generic Mode.
+   visible-state diff. A learning journal accumulates raw entity paths and raw-to-visual mappings.
+5. A raw-enabled Mod may inspect the transient envelope locally, but only its explicit public or
+   current-player visibility claims are copied into safe context. Missing capabilities fall back to
+   Generic Mode.
 6. Coach requests load every normalized rule chunk in stable order, prepend the complete bundle,
    append the persisted conversation and current safe context, and call the configured provider.
+
+## Visual fallback
+
+The default observation path records visible semantic text plus exposed BGA image/background URLs,
+element/container IDs, and normalized sprite crops. This is preferable to periodic whole-page
+screenshots: it is smaller, more deterministic, and still identifies hover-enlarged cards through
+their source asset. Screenshots are not currently sent to the provider. If added, they should be an
+explicit on-demand supplement for spatial ambiguity, not the primary state model or a continuous
+capture stream.
 
 ## Storage
 
 SQLite stores rule sources/chunks, Coach conversations/turns, and local settings. Captures stay as
 inspectable JSON/JSONL files under `sessions/` so agents and humans can review evidence without a
-database export. The default `.data/` and `sessions/` contents are ignored by Git.
+database export. `learning/evidence.jsonl` sits inside each opt-in session and never exists for
+normal play. The default `.data/` and `sessions/` contents are ignored by Git.
 
 ## Network defaults
 

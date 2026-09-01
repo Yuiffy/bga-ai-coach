@@ -8,6 +8,7 @@ import type {
   ObservedEventEnvelope,
   VisibleAction,
   VisiblePageSnapshot,
+  VisibleVisualElement,
 } from "@bga-ai-coach/protocol";
 
 import {
@@ -15,6 +16,7 @@ import {
   normalizeGameSlug,
   slugFromPath,
 } from "./game-identity.js";
+import { isGameObservationEndpoint } from "./observation-policy.js";
 
 const API_BASE = "http://127.0.0.1:43127";
 const HOST_ID = "bga-ai-coach-host";
@@ -24,6 +26,7 @@ const originalFetch = pageWindow.fetch.bind(pageWindow);
 
 let identity: GameIdentity | undefined;
 let captureActive = false;
+let rawForGameSlugs = new Set<string>();
 let connected = false;
 let lastVisible: VisiblePageSnapshot | undefined;
 let mutationTimer: number | undefined;
@@ -79,7 +82,7 @@ function refreshIdentity(): void {
       source: "initial",
       eventName: "identity-detected",
       visibleAfter: lastVisible,
-      ...(captureActive ? { raw: captureInitialPageState() } : {}),
+      ...(shouldReadRaw() ? { raw: captureInitialPageState() } : {}),
     });
   }
 }
@@ -218,6 +221,7 @@ function captureVisiblePage(): VisiblePageSnapshot {
       title: visibleLabel(link, 300) || "Rules",
       url: link.href,
     }));
+  const visuals = captureVisibleVisuals(root);
 
   return {
     title: document.title.slice(0, 500),
@@ -225,7 +229,120 @@ function captureVisiblePage(): VisiblePageSnapshot {
     ...(actions.length ? { actions } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(ruleLinks.length ? { ruleLinks } : {}),
+    ...(visuals.length ? { visuals } : {}),
   };
+}
+
+function captureVisibleVisuals(root: HTMLElement): VisibleVisualElement[] {
+  const selector = [
+    "img",
+    '[class*="card" i]',
+    '[class*="tile" i]',
+    '[class*="token" i]',
+    '[class*="piece" i]',
+    '[class*="quest" i]',
+    '[id*="card" i]',
+    '[id*="tile" i]',
+    '[id*="token" i]',
+    '[id*="quest" i]',
+  ].join(",");
+  const candidates = [...root.querySelectorAll<HTMLElement>(selector)].slice(
+    0,
+    1_200,
+  );
+  const visuals: VisibleVisualElement[] = [];
+  const seen = new Set<string>();
+
+  for (const element of candidates) {
+    if (
+      visuals.length >= 240 ||
+      element.closest(`#${HOST_ID}`) ||
+      !isVisuallyExposed(element)
+    )
+      continue;
+    const style = getComputedStyle(element);
+    const imageUrl =
+      element instanceof HTMLImageElement
+        ? element.currentSrc || element.src
+        : cssImageUrl(style.backgroundImage);
+    const url = imageUrl ? safeBgaAssetUrl(imageUrl) : undefined;
+    if (!url) continue;
+
+    const box = element.getBoundingClientRect();
+    if (box.width < 24 || box.height < 24) continue;
+    const owner = semanticVisualOwner(element, root);
+    const id = element.id || owner?.id || undefined;
+    if (id && /(?:back|fake-top-card)(?:-|$)/i.test(id)) continue;
+    const containerId = visualContainerId(element, owner, root);
+    const key = id
+      ? id.slice(0, 240)
+      : `${element.tagName.toLocaleLowerCase()}:${Math.round(box.x)}:${Math.round(box.y)}:${url}`.slice(
+          0,
+          240,
+        );
+    const duplicateKey = `${key}\u0000${url}`;
+    if (seen.has(duplicateKey)) continue;
+    seen.add(duplicateKey);
+
+    const data = copyVisibleDataset(element, owner);
+    const classes = [
+      ...new Set([
+        ...element.classList,
+        ...(owner && owner !== element ? [...owner.classList] : []),
+      ]),
+    ]
+      .slice(0, 16)
+      .map((item) => item.slice(0, 120));
+    const backgroundPosition =
+      element instanceof HTMLImageElement
+        ? undefined
+        : style.backgroundPosition;
+    const backgroundSize =
+      element instanceof HTMLImageElement ? undefined : style.backgroundSize;
+    const sprite =
+      backgroundPosition && backgroundSize
+        ? parseSpriteCrop(backgroundPosition, backgroundSize)
+        : undefined;
+    const label =
+      element.getAttribute("aria-label") ??
+      element.getAttribute("title") ??
+      owner?.getAttribute("aria-label") ??
+      owner?.getAttribute("title") ??
+      undefined;
+    const text =
+      visibleLabel(element, 500) || visibleLabel(owner ?? element, 500);
+
+    visuals.push({
+      key,
+      tag: element.tagName.toLocaleLowerCase(),
+      ...(id ? { id: id.slice(0, 200) } : {}),
+      ...(containerId ? { containerId } : {}),
+      ...(classes.length ? { classes } : {}),
+      ...(text ? { text } : {}),
+      ...(label ? { label: label.slice(0, 500) } : {}),
+      ...(Object.keys(data).length ? { data } : {}),
+      box: {
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.round(box.width),
+        height: Math.round(box.height),
+      },
+      asset: {
+        kind: element instanceof HTMLImageElement ? "image" : "background",
+        url,
+        ...(backgroundPosition ? { backgroundPosition } : {}),
+        ...(backgroundSize ? { backgroundSize } : {}),
+        ...(element instanceof HTMLImageElement && element.naturalWidth
+          ? { naturalWidth: element.naturalWidth }
+          : {}),
+        ...(element instanceof HTMLImageElement && element.naturalHeight
+          ? { naturalHeight: element.naturalHeight }
+          : {}),
+        ...(sprite ? { sprite } : {}),
+      },
+    });
+  }
+  return visuals;
 }
 
 function installReadOnlyFetchObserver(): void {
@@ -246,7 +363,9 @@ async function observeFetchResponse(
   endpoint: string | undefined,
   visibleBefore: VisiblePageSnapshot | undefined,
 ): Promise<void> {
-  const raw = captureActive ? await readResponseClone(response) : undefined;
+  const raw = shouldReadTransportRaw(endpoint)
+    ? await readResponseClone(response)
+    : undefined;
   await postObservation({
     timestamp: Date.now(),
     source: "fetch",
@@ -287,11 +406,14 @@ function installReadOnlyXhrObserver(): void {
       "load",
       () => {
         const observed = metadata.get(this);
+        const raw = shouldReadTransportRaw(observed?.endpoint)
+          ? readXhrResponse(this)
+          : undefined;
         void postObservation({
           timestamp: Date.now(),
           source: "xhr",
           ...(observed?.endpoint ? { endpoint: observed.endpoint } : {}),
-          ...(captureActive ? { raw: readXhrResponse(this) } : {}),
+          ...(raw !== undefined ? { raw } : {}),
           ...(observed?.visibleBefore
             ? { visibleBefore: observed.visibleBefore }
             : {}),
@@ -358,20 +480,30 @@ async function postObservation(
 
 async function pollStatus(): Promise<void> {
   let previousCapture = false;
+  let previousModRaw = false;
   while (true) {
     try {
       const status = await localJson<{
         capture?: { active?: boolean };
         connection?: string;
+        observation?: { rawForGameSlugs?: string[] };
       }>("/api/status");
       captureActive = Boolean(status.capture?.active);
+      rawForGameSlugs = new Set(status.observation?.rawForGameSlugs ?? []);
+      const modRawActive = isModRawActive();
       setConnection(true);
-      if (captureActive && !previousCapture) {
+      if (
+        (captureActive && !previousCapture) ||
+        (modRawActive && !previousModRaw)
+      ) {
         const visible = captureVisiblePage();
         await postObservation({
           timestamp: Date.now(),
           source: "initial",
-          eventName: "developer-capture-started",
+          eventName:
+            captureActive && !previousCapture
+              ? "developer-capture-started"
+              : "mod-observation-started",
           raw: captureInitialPageState(),
           visibleBefore: lastVisible,
           visibleAfter: visible,
@@ -379,6 +511,7 @@ async function pollStatus(): Promise<void> {
         lastVisible = visible;
       }
       previousCapture = captureActive;
+      previousModRaw = modRawActive;
     } catch {
       setConnection(false);
     }
@@ -389,7 +522,9 @@ async function pollStatus(): Promise<void> {
 function captureInitialPageState(): Record<string, unknown> {
   return {
     location: `${location.origin}${location.pathname}`,
-    g_gamedatas: cloneForTransport(pageWindow.g_gamedatas),
+    g_gamedatas: cloneForTransport(
+      pageWindow.g_gamedatas ?? pageWindow.gameui?.gamedatas,
+    ),
   };
 }
 
@@ -718,7 +853,13 @@ function readXhrResponse(xhr: XMLHttpRequest): unknown {
 function cloneForTransport(value: unknown): unknown {
   if (value === undefined) return undefined;
   try {
-    return JSON.parse(JSON.stringify(value)) as unknown;
+    const serialized = JSON.stringify(value);
+    if (serialized.length > MAX_TRANSPORT_TEXT)
+      return {
+        omitted: "value-too-large",
+        characters: serialized.length,
+      };
+    return JSON.parse(serialized) as unknown;
   } catch {
     return { omitted: "non-serializable-value" };
   }
@@ -764,6 +905,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function shouldReadRaw(): boolean {
+  return captureActive || isModRawActive();
+}
+
+function shouldReadTransportRaw(endpoint: string | undefined): boolean {
+  if (captureActive) return true;
+  return Boolean(
+    isModRawActive() &&
+    identity &&
+    isGameObservationEndpoint(endpoint, identity.gameSlug),
+  );
+}
+
+function isModRawActive(): boolean {
+  return Boolean(identity && rawForGameSlugs.has(identity.gameSlug));
+}
+
 function isVisible(element: HTMLElement): boolean {
   if (element.hidden || element.getAttribute("aria-hidden") === "true")
     return false;
@@ -773,6 +931,141 @@ function isVisible(element: HTMLElement): boolean {
     style.visibility !== "hidden" &&
     element.getClientRects().length > 0
   );
+}
+
+function isVisuallyExposed(element: HTMLElement): boolean {
+  if (!isVisible(element)) return false;
+  const box = element.getBoundingClientRect();
+  if (
+    box.right <= 0 ||
+    box.bottom <= 0 ||
+    box.left >= window.innerWidth ||
+    box.top >= window.innerHeight
+  )
+    return false;
+  const left = Math.max(0, box.left);
+  const top = Math.max(0, box.top);
+  const width = Math.min(window.innerWidth, box.right) - left;
+  const height = Math.min(window.innerHeight, box.bottom) - top;
+  const samplePoints = [
+    [0.5, 0.5],
+    [0.2, 0.2],
+    [0.8, 0.2],
+    [0.2, 0.8],
+    [0.8, 0.8],
+  ] as const;
+  return samplePoints.some(([xRatio, yRatio]) => {
+    const topElement = document.elementFromPoint(
+      left + width * xRatio,
+      top + height * yRatio,
+    );
+    return Boolean(
+      topElement &&
+      (topElement === element ||
+        element.contains(topElement) ||
+        topElement.contains(element)),
+    );
+  });
+}
+
+function semanticVisualOwner(
+  element: HTMLElement,
+  root: HTMLElement,
+): HTMLElement | undefined {
+  let current: HTMLElement | null = element;
+  for (let depth = 0; current && depth < 5; depth += 1) {
+    const marker = `${current.id} ${current.className}`;
+    if (/(?:card|tile|token|piece|quest)/i.test(marker)) return current;
+    if (current === root) break;
+    current = current.parentElement;
+  }
+  return undefined;
+}
+
+function visualContainerId(
+  element: HTMLElement,
+  owner: HTMLElement | undefined,
+  root: HTMLElement,
+): string | undefined {
+  let current = (owner ?? element).parentElement;
+  for (let depth = 0; current && depth < 10; depth += 1) {
+    if (
+      current.id &&
+      !/(?:(?:yro)?card|tile|token|quest)[-_]?\d+(?:-|$)/i.test(current.id)
+    )
+      return current.id.slice(0, 200);
+    if (current === root) break;
+    current = current.parentElement;
+  }
+  return undefined;
+}
+
+function copyVisibleDataset(
+  element: HTMLElement,
+  owner: HTMLElement | undefined,
+): Record<string, string> {
+  const data: Record<string, string> = {};
+  for (const source of [owner, element]) {
+    if (!source) continue;
+    for (const [key, value] of Object.entries(source.dataset).slice(0, 20)) {
+      if (Object.keys(data).length >= 20) break;
+      if (value === undefined) continue;
+      data[key.slice(0, 120)] = value.slice(0, 500);
+    }
+  }
+  return data;
+}
+
+function cssImageUrl(value: string): string | undefined {
+  const match = /url\(["']?([^"')]+)["']?\)/i.exec(value);
+  return match?.[1];
+}
+
+function safeBgaAssetUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value, location.href);
+    const hostname = url.hostname.toLocaleLowerCase();
+    if (
+      url.protocol !== "https:" ||
+      (hostname !== "boardgamearena.com" &&
+        !hostname.endsWith(".boardgamearena.com") &&
+        hostname !== "boardgamearena.net" &&
+        !hostname.endsWith(".boardgamearena.net"))
+    )
+      return undefined;
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function parseSpriteCrop(
+  backgroundPosition: string,
+  backgroundSize: string,
+): VisibleVisualElement["asset"]["sprite"] | undefined {
+  const size = /^([\d.]+)%\s+([\d.]+)%$/.exec(backgroundSize.trim());
+  const position = /^(-?[\d.]+)%\s+(-?[\d.]+)%$/.exec(
+    backgroundPosition.trim(),
+  );
+  if (!size || !position) return undefined;
+  const columns = Math.round(Number(size[1]) / 100);
+  const rows = Math.round(Number(size[2]) / 100);
+  const column = Math.round(Math.abs(Number(position[1])) / 100);
+  const row = Math.round(Math.abs(Number(position[2])) / 100);
+  if (
+    columns < 1 ||
+    rows < 1 ||
+    columns > 100 ||
+    rows > 100 ||
+    column >= columns ||
+    row >= rows
+  )
+    return undefined;
+  return { columns, rows, column, row };
 }
 
 function visibleLabel(element: HTMLElement, max = 300): string {
@@ -829,6 +1122,12 @@ function visibleSignature(value: VisiblePageSnapshot): string {
     text: value.text,
     actions: value.actions,
     fields: value.fields,
+    visuals: value.visuals?.map((visual) => ({
+      key: visual.key,
+      containerId: visual.containerId,
+      url: visual.asset.url,
+      sprite: visual.asset.sprite,
+    })),
   });
 }
 

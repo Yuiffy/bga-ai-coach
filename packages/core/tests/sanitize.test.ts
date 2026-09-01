@@ -77,4 +77,51 @@ describe("generic coach sanitizer", () => {
     ]);
     expect(safe).toEqual({ cycle: { visible: true } });
   });
+
+  it("keeps only token-free BGA visual asset URLs", () => {
+    const context = sanitizeForCoach({
+      identity: { platform: "bga", gameSlug: "sample" },
+      visiblePage: {
+        visuals: [
+          {
+            key: "card-1",
+            data: { typeArg: "104", authToken: "must-not-pass" },
+            asset: {
+              kind: "background",
+              url: "https://x.boardgamearena.net/data/game/Cards.jpg?token=secret#card-1",
+              sprite: { columns: 10, rows: 6, column: 5, row: 0 },
+            },
+          },
+          {
+            key: "external-card",
+            asset: {
+              kind: "image",
+              url: "https://images.example.com/card.png?token=secret",
+            },
+          },
+          {
+            key: "lookalike-host",
+            asset: {
+              kind: "image",
+              url: "https://boardgamearena.com.evil.example/card.png",
+            },
+          },
+        ],
+      },
+      recentEvents: [],
+    });
+
+    expect(context.visiblePage.visuals).toEqual([
+      {
+        key: "card-1",
+        data: { typeArg: "104" },
+        asset: {
+          kind: "background",
+          url: "https://x.boardgamearena.net/data/game/Cards.jpg",
+          sprite: { columns: 10, rows: 6, column: 5, row: 0 },
+        },
+      },
+    ]);
+    expect(JSON.stringify(context)).not.toContain("secret");
+  });
 });

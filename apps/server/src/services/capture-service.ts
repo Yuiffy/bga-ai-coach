@@ -17,6 +17,8 @@ import type {
   ObservedEventEnvelope,
 } from "@bga-ai-coach/protocol";
 
+import { ModLearningJournal } from "./mod-learning-journal.js";
+
 export interface CaptureManifest {
   schemaVersion: 1;
   sessionId: string;
@@ -25,6 +27,8 @@ export interface CaptureManifest {
   stoppedAt?: number;
   status: "active" | "complete";
   eventCount: number;
+  learningEvidenceCount?: number;
+  learningJournal?: "learning/evidence.jsonl";
   rawCapture: true;
   notice: string;
 }
@@ -50,6 +54,7 @@ interface ActiveCapture {
   manifest: CaptureManifest;
   directory: string;
   initialized: boolean;
+  learning: ModLearningJournal;
   queue: Promise<void>;
 }
 
@@ -185,6 +190,8 @@ export class CaptureService {
       startedAt,
       status: "active",
       eventCount: 0,
+      learningEvidenceCount: 0,
+      learningJournal: "learning/evidence.jsonl",
       rawCapture: true,
       notice:
         "Opt-in developer capture. Review and redact personal or table data before sharing.",
@@ -193,13 +200,20 @@ export class CaptureService {
       mkdir(join(directory, "initial"), { recursive: true }),
       mkdir(join(directory, "events"), { recursive: true }),
       mkdir(join(directory, "snapshots"), { recursive: true }),
+      mkdir(join(directory, "learning"), { recursive: true }),
     ])
-      .then(() => writeJsonAtomic(join(directory, "manifest.json"), manifest))
+      .then(() =>
+        Promise.all([
+          writeJsonAtomic(join(directory, "manifest.json"), manifest),
+          writeFile(join(directory, "learning", "evidence.jsonl"), "", "utf8"),
+        ]),
+      )
       .then(() => undefined);
     const active: ActiveCapture = {
       manifest,
       directory,
       initialized: false,
+      learning: new ModLearningJournal(),
       queue,
     };
     activeSet.captures.set(key, active);
@@ -235,7 +249,15 @@ export class CaptureService {
       safe,
       ...(changedVisibleFields.length ? { changedVisibleFields } : {}),
     };
-    await Promise.all([
+    const learningEvidence = active.learning.observe(
+      envelope,
+      safe,
+      active.manifest.eventCount,
+      captured.id,
+    );
+    active.manifest.learningEvidenceCount =
+      (active.manifest.learningEvidenceCount ?? 0) + learningEvidence.length;
+    const writes: Promise<void>[] = [
       writeJsonAtomic(
         join(active.directory, "events", `${sequence}.json`),
         captured,
@@ -257,7 +279,16 @@ export class CaptureService {
         })}\n`,
         "utf8",
       ),
-    ]);
+    ];
+    if (learningEvidence.length)
+      writes.push(
+        appendFile(
+          join(active.directory, "learning", "evidence.jsonl"),
+          `${learningEvidence.map((item) => jsonStringify(item)).join("\n")}\n`,
+          "utf8",
+        ),
+      );
+    await Promise.all(writes);
     await writeJsonAtomic(
       join(active.directory, "manifest.json"),
       active.manifest,

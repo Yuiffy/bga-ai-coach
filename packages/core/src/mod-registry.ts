@@ -2,6 +2,7 @@ import type { GameMod, ParserResult } from "@bga-ai-coach/mod-sdk";
 import type {
   GenericEvent,
   GenericGameContext,
+  ObservedEventEnvelope,
   VisibilityClaim,
 } from "@bga-ai-coach/protocol";
 
@@ -10,6 +11,7 @@ export interface ActiveModState {
   state: unknown;
   unknownFields: string[];
   visibilityClaims: VisibilityClaim[];
+  eventSummaries: string[];
 }
 
 export class ModRegistry {
@@ -38,6 +40,7 @@ export class ModRegistry {
   apply(
     context: GenericGameContext,
     event: GenericEvent,
+    observation?: ObservedEventEnvelope,
   ): ActiveModState | undefined {
     const mod = this.find(context.identity.gameSlug);
     if (!mod?.parser) return undefined;
@@ -46,14 +49,18 @@ export class ModRegistry {
       context.identity.tableId ?? "-",
     ].join(":");
     const active = this.#states.get(stateKey);
+    const parserObservation = mod.parser.requiresRawObservation
+      ? observation
+      : undefined;
     const result: ParserResult<unknown> = active
-      ? mod.parser.applyEvent(active.state, event, context)
-      : mod.parser.createInitialState(context);
+      ? mod.parser.applyEvent(active.state, event, context, parserObservation)
+      : mod.parser.createInitialState(context, parserObservation);
     const next = {
       mod,
       state: result.state,
       unknownFields: result.unknownFields ?? [],
       visibilityClaims: result.visibilityClaims ?? [],
+      eventSummaries: result.eventSummaries ?? [],
     };
     this.#states.set(stateKey, next);
     return next;

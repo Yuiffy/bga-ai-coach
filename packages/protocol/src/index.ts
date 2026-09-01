@@ -36,12 +36,50 @@ export interface VisibleRuleLink {
   url: string;
 }
 
+export interface VisibleElementBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface VisibleSpriteCrop {
+  columns: number;
+  rows: number;
+  column: number;
+  row: number;
+}
+
+export interface VisibleAssetReference {
+  kind: "image" | "background";
+  url: string;
+  backgroundPosition?: string;
+  backgroundSize?: string;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  sprite?: VisibleSpriteCrop;
+}
+
+export interface VisibleVisualElement {
+  key: string;
+  tag?: string;
+  id?: string;
+  containerId?: string;
+  classes?: string[];
+  text?: string;
+  label?: string;
+  data?: Record<string, string>;
+  box?: VisibleElementBox;
+  asset: VisibleAssetReference;
+}
+
 export interface VisiblePageSnapshot {
   title?: string;
   text?: string;
   actions?: VisibleAction[];
   fields?: Record<string, JsonScalar>;
   ruleLinks?: VisibleRuleLink[];
+  visuals?: VisibleVisualElement[];
 }
 
 export interface GenericEvent {
@@ -222,6 +260,48 @@ export const VisibleActionSchema = z
   })
   .strict();
 
+const VisibleSpriteCropSchema = z
+  .object({
+    columns: z.number().int().min(1).max(100),
+    rows: z.number().int().min(1).max(100),
+    column: z.number().int().min(0).max(99),
+    row: z.number().int().min(0).max(99),
+  })
+  .strict();
+
+const VisibleVisualElementSchema = z
+  .object({
+    key: z.string().trim().min(1).max(240),
+    tag: z.string().trim().min(1).max(40).optional(),
+    id: z.string().max(200).optional(),
+    containerId: z.string().max(200).optional(),
+    classes: z.array(z.string().max(120)).max(16).optional(),
+    text: z.string().max(500).optional(),
+    label: z.string().max(500).optional(),
+    data: z.record(z.string().max(500)).optional(),
+    box: z
+      .object({
+        x: z.number().finite(),
+        y: z.number().finite(),
+        width: z.number().finite().nonnegative(),
+        height: z.number().finite().nonnegative(),
+      })
+      .strict()
+      .optional(),
+    asset: z
+      .object({
+        kind: z.enum(["image", "background"]),
+        url: z.string().url().max(2_000),
+        backgroundPosition: z.string().max(200).optional(),
+        backgroundSize: z.string().max(200).optional(),
+        naturalWidth: z.number().int().nonnegative().max(100_000).optional(),
+        naturalHeight: z.number().int().nonnegative().max(100_000).optional(),
+        sprite: VisibleSpriteCropSchema.optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
 export const VisiblePageSnapshotSchema = z
   .object({
     title: z.string().max(500).optional(),
@@ -248,6 +328,7 @@ export const VisiblePageSnapshotSchema = z
       )
       .max(20)
       .optional(),
+    visuals: z.array(VisibleVisualElementSchema).max(240).optional(),
   })
   .strict();
 

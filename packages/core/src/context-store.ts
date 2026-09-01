@@ -78,6 +78,19 @@ export class GenericContextStore {
     return this.get(identity);
   }
 
+  setEventSummary(
+    identity: GameIdentity,
+    eventId: string,
+    summary: string,
+  ): GenericGameContext | undefined {
+    const current = this.#contexts.get(contextKey(identity));
+    if (!current) return undefined;
+    const event = current.events.find((candidate) => candidate.id === eventId);
+    if (!event) return undefined;
+    event.summary = summary;
+    return this.get(identity);
+  }
+
   get(identity: GameIdentity): GenericGameContext | undefined {
     const current = this.#contexts.get(contextKey(identity));
     if (!current) return undefined;

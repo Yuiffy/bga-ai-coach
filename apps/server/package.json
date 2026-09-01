@@ -13,6 +13,7 @@
   "dependencies": {
     "@bga-ai-coach/core": "workspace:*",
     "@bga-ai-coach/mod-arnak": "workspace:*",
+    "@bga-ai-coach/mod-yro": "workspace:*",
     "@bga-ai-coach/mod-sdk": "workspace:*",
     "@bga-ai-coach/protocol": "workspace:*",
     "@bga-ai-coach/rag": "workspace:*",

@@ -1,0 +1,251 @@
+{
+  "provenance": "capture-verified-redacted",
+  "source": "A local opt-in YRO notificationHistory capture and the matching visible DOM were reviewed, then player and table identifiers were replaced.",
+  "context": {
+    "identity": {
+      "platform": "bga",
+      "gameSlug": "yro",
+      "displayName": "YRO",
+      "tableId": "redacted-table",
+      "playerId": "1",
+      "locale": "en"
+    },
+    "visiblePage": {
+      "title": "YRO",
+      "text": "Alice 34 Bob 41",
+      "visuals": [
+        {
+          "key": "yroCard-9-front",
+          "tag": "div",
+          "id": "yroCard-9-front",
+          "containerId": "playerHand_1",
+          "classes": ["yroCard-front"],
+          "box": { "x": 10, "y": 10, "width": 150, "height": 210 },
+          "asset": {
+            "kind": "background",
+            "url": "https://x.boardgamearena.net/data/themereleases/current/games/yro/version/img/Cards.jpg",
+            "backgroundPosition": "-300% 0%",
+            "backgroundSize": "1000% 600%",
+            "sprite": { "columns": 10, "rows": 6, "column": 3, "row": 0 }
+          }
+        },
+        {
+          "key": "yroCard-45-front",
+          "tag": "div",
+          "id": "yroCard-45-front",
+          "containerId": "playerTableau_2",
+          "classes": ["yroCard-front"],
+          "box": { "x": 200, "y": 10, "width": 150, "height": 210 },
+          "asset": {
+            "kind": "background",
+            "url": "https://x.boardgamearena.net/data/themereleases/current/games/yro/version/img/Cards.jpg",
+            "backgroundPosition": "-800% -100%",
+            "backgroundSize": "1000% 600%",
+            "sprite": { "columns": 10, "rows": 6, "column": 8, "row": 1 }
+          }
+        }
+      ]
+    },
+    "recentEvents": []
+  },
+  "initialRaw": {
+    "location": "https://boardgamearena.com/14/yro",
+    "g_gamedatas": {
+      "players": {
+        "1": {
+          "id": "1",
+          "name": "Alice",
+          "score": "34",
+          "money": 10,
+          "power": 18,
+          "magic": 11,
+          "magicLevel": 3,
+          "technology": 5,
+          "technologyLevel": 2
+        },
+        "2": {
+          "id": "2",
+          "name": "Bob",
+          "score": "41",
+          "money": 9,
+          "power": 25,
+          "magic": 13,
+          "magicLevel": 3,
+          "technology": 1,
+          "technologyLevel": 1
+        }
+      },
+      "_cardCollection": {
+        "102": {
+          "name": "Cat Spy",
+          "cost": 2,
+          "power": 4,
+          "faction": 1001,
+          "profession": 2003,
+          "effects": [
+            { "phase": 3002, "text": "1 Technology" },
+            { "phase": 3003, "text": "+1 VP if you get VP in Combat" }
+          ]
+        },
+        "104": {
+          "name": "Rabbit Moon Priestess",
+          "cost": 2,
+          "power": 2,
+          "faction": 1001,
+          "profession": 2005,
+          "effects": [
+            { "phase": 3002, "text": "1 Magic" },
+            { "phase": 3006, "text": "1 VP per Magic level" }
+          ]
+        },
+        "117": {
+          "name": "Strategist",
+          "cost": 2,
+          "power": 4,
+          "faction": 1005,
+          "profession": 2002,
+          "effects": [
+            {
+              "phase": 3002,
+              "text": "1 Money per different Profession in your tableau"
+            }
+          ]
+        }
+      },
+      "_playerHand": {
+        "0": {
+          "id": 9,
+          "type": 10,
+          "type_arg": 102,
+          "location": "playerHand",
+          "location_arg": 1,
+          "player": 1,
+          "name": "Cat Spy",
+          "cost": 2,
+          "power": 4,
+          "position": null
+        }
+      },
+      "_recruitedCards": {},
+      "_playersUIData": {
+        "1": { "game": { "tableauCards": {}, "hiddenHandCards": {} } },
+        "2": {
+          "game": {
+            "tableauCards": {
+              "45": {
+                "id": 45,
+                "type": 10,
+                "type_arg": 117,
+                "location": "playerArea_2",
+                "location_arg": 211,
+                "player": 2,
+                "name": "Strategist",
+                "cost": 2,
+                "power": 4,
+                "position": { "row": 0, "col": 0 }
+              }
+            },
+            "hiddenHandCards": {
+              "secret": { "id": 999, "flip": 1 }
+            }
+          }
+        }
+      },
+      "gamestate": { "id": 99, "name": "gameEnd" }
+    }
+  },
+  "historyRaw": {
+    "status": 1,
+    "data": {
+      "valid": 1,
+      "data": [
+        {
+          "channel": "/table/redacted",
+          "packet_id": "80",
+          "data": [
+            {
+              "uid": "public-recruit",
+              "type": "allRecruitCards",
+              "log": "${player_name} recruits ${nb} adventurers for ${cost} ${money} ${YRO_CARD_LIST}",
+              "args": {
+                "nb": 1,
+                "cost": 2,
+                "YRO_CARD_LIST": [
+                  {
+                    "id": 14,
+                    "type": 10,
+                    "type_arg": 104,
+                    "location": "playerArea_1",
+                    "location_arg": 212,
+                    "player": 1,
+                    "name": "Rabbit Moon Priestess",
+                    "cost": 2,
+                    "power": 2,
+                    "position": { "row": 0, "col": 2 }
+                  }
+                ],
+                "player_name": "Alice",
+                "player_id": 1
+              }
+            },
+            {
+              "uid": "combat-value",
+              "type": "combatValue",
+              "log": "${player_name} enters the Combat Phase with a Combat value of ${power}",
+              "args": { "power": 18, "player_name": "Alice", "player_id": 1 }
+            },
+            {
+              "uid": "combat-vp",
+              "type": "gainVpCombat",
+              "log": "${player_name} gains ${qty} VP in Combat Phase",
+              "args": { "qty": 4, "player_name": "Alice", "player_id": 1 }
+            },
+            {
+              "uid": "card-vp",
+              "type": "gainResource",
+              "log": "${player_name} gains ${qty} VP with ${cardName}",
+              "args": {
+                "qty": 3,
+                "cardName": "Rabbit Moon Priestess",
+                "player_name": "Alice",
+                "player_id": 1
+              }
+            }
+          ]
+        },
+        {
+          "channel": "/player/1",
+          "packet_id": "81",
+          "data": [
+            {
+              "uid": "private-draw",
+              "type": "drawCards",
+              "log": "You draw ${nb} adventurers ${_private.YRO_CARD_LIST}",
+              "args": {
+                "nb": 1,
+                "player_id": 1,
+                "player_name": "Alice",
+                "_private": {
+                  "cardObjList": [
+                    {
+                      "id": 15,
+                      "type": 10,
+                      "type_arg": 104,
+                      "location": "playerHand",
+                      "location_arg": 1,
+                      "player": 1,
+                      "name": "Rabbit Moon Priestess",
+                      "cost": 2,
+                      "power": 2,
+                      "position": null
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

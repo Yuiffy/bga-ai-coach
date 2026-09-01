@@ -1,0 +1,13 @@
+{
+  "name": "@bga-ai-coach/mod-yro",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": "./src/index.ts",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@bga-ai-coach/mod-sdk": "workspace:*",
+    "@bga-ai-coach/protocol": "workspace:*"
+  }
+}

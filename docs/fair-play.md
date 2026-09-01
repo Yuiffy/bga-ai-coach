@@ -32,4 +32,6 @@ credentials or game-action endpoint. All AI calls consume `GenericGameContext` a
 `sanitizeForCoach()`, never a raw transport payload. Unknown visibility is denied by default.
 
 Developer Capture is the only path that persists raw observations. It requires an explicit local
-start action, shows an active status, and stops independently of AI features.
+start action, shows an active status, and stops independently of AI features. A capture-verified Mod
+may transiently parse bounded same-game/notification responses, but its raw envelope is never an AI
+input and is discarded after local parsing when capture is off.

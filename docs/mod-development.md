@@ -7,6 +7,7 @@ rules, parser, derived-fact, or strategy-teaching capabilities.
 
 - A manifest with a stable game slug and version.
 - No raw event access at the LLM boundary.
+- `parser.requiresRawObservation: true` only when capture evidence proves raw input is necessary.
 - Evidence references for every BGA-specific field.
 - Replay fixture tests for parsed state transitions.
 - `unknown` or `TODO` for ambiguous fields.
@@ -22,8 +23,13 @@ ever enabled, should teach concepts and constraints rather than rank moves.
 
 Use [`skills/create-bga-game-mod/SKILL.md`](../skills/create-bga-game-mod/SKILL.md) with a redacted
 capture directory. The skill clusters event shapes, compares DOM diffs, consults rules/client
-sources, scaffolds the Mod, and writes replay fixtures. Human review remains required before a field
-is treated as verified.
+sources, reads `learning/evidence.jsonl` when present, scaffolds the Mod, and writes replay fixtures.
+The journal can join a raw entity seen early with a visual element seen later, but human review
+remains required before a field is treated as verified.
+
+Parser state may contain local diagnostic detail, but the AI boundary consumes only
+`visibilityClaims` accepted by `sanitizeForCoach()`. Claims must be public or current-player data
+with visible or verified-Mod evidence. Never copy an entire raw object into a claim.
 
 ## Fixture metadata
 

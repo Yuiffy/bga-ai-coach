@@ -116,8 +116,9 @@ function makeModReducer(parser: ParserMod<unknown>) {
     safeState: GenericGameContext | undefined,
   ): unknown => {
     if (!safeState) return previous;
+    const observation = parser.requiresRawObservation ? event : undefined;
     if (previous === undefined)
-      return parser.createInitialState(safeState).state;
+      return parser.createInitialState(safeState, observation).state;
     const genericEvent: GenericEvent = {
       id: event.id,
       timestamp: event.timestamp,
@@ -125,7 +126,8 @@ function makeModReducer(parser: ParserMod<unknown>) {
       ...(event.eventName ? { eventName: event.eventName } : {}),
       ...(event.endpoint ? { endpoint: event.endpoint } : {}),
     };
-    return parser.applyEvent(previous, genericEvent, safeState).state;
+    return parser.applyEvent(previous, genericEvent, safeState, observation)
+      .state;
   };
 }
 
