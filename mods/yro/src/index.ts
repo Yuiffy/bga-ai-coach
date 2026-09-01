@@ -134,13 +134,21 @@ export const yroMod = defineGameMod<YroState>({
     id: "yro",
     gameSlug: "yro",
     displayName: "YRO",
-    version: "0.1.0",
+    version: "0.1.2",
     description:
       "Verified YRO state, card atlas, operation log, and score parser.",
     evidenceStatus: "capture-verified",
   },
   rules: {
     sources: [
+      {
+        id: "yro-official-rulebook",
+        gameSlug: "yro",
+        type: "official-pdf",
+        url: "https://boardgamegeek.com/filepage/283886/yro-rulebook",
+        title: "YRO Official English Rulebook",
+        language: "en",
+      },
       {
         id: "yro-bga-gamehelp",
         gameSlug: "yro",
@@ -160,6 +168,7 @@ export const yroMod = defineGameMod<YroState>({
     terminology: {
       adventurer: ["card", "adventurer", "冒险者", "卡牌"],
       tableau: ["tableau", "player board", "场上", "阵列"],
+      frontline: ["frontline", "front row", "最前方", "前排"],
       combat: ["combat", "power", "战斗", "战力"],
     },
   },
@@ -232,6 +241,7 @@ function parseYroObservation(
     ...newSummaries,
     ...(!newSummaries.length && event?.summary ? [event.summary] : []),
   ].slice(-30);
+  applyVisibleTableauEvidence(state, context);
   state.tableau = state.tableau.map((card) => addVisualEvidence(card, context));
   state.currentPlayerHand = state.currentPlayerHand.map((card) =>
     addVisualEvidence(card, context),
@@ -683,8 +693,16 @@ function addVisualEvidence(
   );
   if (!visual) return card;
   const sprite = visual.asset.sprite ?? spriteForType(card.typeId);
+  const tableauLocation = visualTableauLocation(visual);
   return {
     ...card,
+    ...(tableauLocation
+      ? {
+          ownerId: tableauLocation.ownerId,
+          zone: "playerTableau",
+          position: tableauLocation.position,
+        }
+      : {}),
     visual: {
       assetUrl: visual.asset.url,
       ...(sprite ? { sprite } : {}),
@@ -692,6 +710,74 @@ function addVisualEvidence(
       ...(visual.containerId ? { containerId: visual.containerId } : {}),
     },
   };
+}
+
+function applyVisibleTableauEvidence(
+  state: YroState,
+  context: GenericGameContext,
+): void {
+  for (const visual of context.visiblePage.visuals ?? []) {
+    const location = visualTableauLocation(visual);
+    const id = visualCardId(visual);
+    if (!location || id === undefined) continue;
+
+    const existing =
+      state.tableau.find((card) => card.id === id) ??
+      state.currentPlayerHand.find((card) => card.id === id);
+    const definition = definitionForVisual(state, visual);
+    if (!existing && !definition) continue;
+
+    const card: YroCardState = existing ?? {
+      id,
+      typeId: definition!.typeId,
+      name: definition!.name,
+      ...(definition!.cost === undefined ? {} : { cost: definition!.cost }),
+      ...(definition!.power === undefined ? {} : { power: definition!.power }),
+    };
+    removeCards(state.currentPlayerHand, [id]);
+    upsertCard(state.tableau, {
+      ...card,
+      ownerId: location.ownerId,
+      zone: "playerTableau",
+      position: location.position,
+    });
+  }
+}
+
+function visualTableauLocation(
+  visual: VisibleVisualElement,
+): { ownerId: string; position: { row: number; column: number } } | undefined {
+  const owner = /^playerTableau_([0-9]+)$/i.exec(visual.containerId ?? "");
+  const slot = /^(-?[0-9]+)_(-?[0-9]+)$/.exec(
+    visual.data?.slotId?.trim() ?? "",
+  );
+  if (!owner || !slot) return undefined;
+  return {
+    ownerId: owner[1]!,
+    position: { column: Number(slot[1]), row: Number(slot[2]) },
+  };
+}
+
+function visualCardId(visual: VisibleVisualElement): number | undefined {
+  const match = /\byroCard[-_](\d+)(?:[-_]|$)/i.exec(
+    `${visual.id ?? ""} ${visual.key}`,
+  );
+  return match ? numberValue(match[1]) : undefined;
+}
+
+function definitionForVisual(
+  state: YroState,
+  visual: VisibleVisualElement,
+): YroCardDefinition | undefined {
+  const sprite = visual.asset.sprite;
+  if (!sprite) return undefined;
+  return state.cardDefinitions.find(
+    (definition) =>
+      definition.sprite?.columns === sprite.columns &&
+      definition.sprite.rows === sprite.rows &&
+      definition.sprite.column === sprite.column &&
+      definition.sprite.row === sprite.row,
+  );
 }
 
 function visualMatchesCard(visual: VisibleVisualElement, id: number): boolean {

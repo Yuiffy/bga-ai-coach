@@ -55,7 +55,9 @@ export async function createCoachServer(
   mods.register(yroMod);
   const capture = new CaptureService(config.sessionsDirectory);
   const replay = new ReplayService(config.sessionsDirectory, mods);
-  const discovery = new RuleDiscoveryService(rules);
+  const discovery = new RuleDiscoveryService(rules, {
+    sourcesForGame: (gameSlug) => mods.find(gameSlug)?.rules?.sources ?? [],
+  });
   const provider = new OpenAICompatibleProvider(() => settings.getPrivate());
   const coach = new CoachService({
     contexts,
@@ -160,7 +162,10 @@ export async function createCoachServer(
     }
     await capture.record(parsed.data, context, modState?.state);
 
-    if (rules.status(context.identity.gameSlug).status === "missing") {
+    if (
+      rules.status(context.identity.gameSlug).status === "missing" ||
+      context.visiblePage.ruleLinks?.length
+    ) {
       void discovery
         .discover(context.identity, context.visiblePage)
         .then((result) => broadcast("rules", result))
@@ -217,6 +222,7 @@ export async function createCoachServer(
     const result = await discovery.discover(
       parsed.data.identity,
       parsed.data.visiblePage,
+      { force: true },
     );
     broadcast("rules", result);
     return result;

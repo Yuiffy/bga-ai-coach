@@ -17,6 +17,8 @@ import {
   slugFromPath,
 } from "./game-identity.js";
 import { isGameObservationEndpoint } from "./observation-policy.js";
+import { isLikelyRuleLink, normalizeVisibleRuleUrl } from "./rule-links.js";
+import { shouldResyncServer } from "./server-sync.js";
 
 const API_BASE = "http://127.0.0.1:43127";
 const HOST_ID = "bga-ai-coach-host";
@@ -28,6 +30,7 @@ let identity: GameIdentity | undefined;
 let captureActive = false;
 let rawForGameSlugs = new Set<string>();
 let connected = false;
+let serverStartedAt: number | undefined;
 let lastVisible: VisiblePageSnapshot | undefined;
 let mutationTimer: number | undefined;
 let mutationCount = 0;
@@ -210,17 +213,14 @@ function captureVisiblePage(): VisiblePageSnapshot {
   }
 
   const ruleLinks = [...document.querySelectorAll<HTMLAnchorElement>("a[href]")]
-    .filter((link) => {
-      if (!isVisible(link)) return false;
-      const haystack =
-        `${link.textContent ?? ""} ${link.href}`.toLocaleLowerCase();
-      return /(gamehelp|wiki|rules|help|规则|玩法)/u.test(haystack);
+    .flatMap((link) => {
+      if (!isVisible(link)) return [];
+      const title = visibleLabel(link, 300) || "Rules";
+      if (!isLikelyRuleLink(title, link.href)) return [];
+      const url = normalizeVisibleRuleUrl(link.href);
+      return url ? [{ title, url }] : [];
     })
-    .slice(0, 20)
-    .map((link) => ({
-      title: visibleLabel(link, 300) || "Rules",
-      url: link.href,
-    }));
+    .slice(0, 20);
   const visuals = captureVisibleVisuals(root);
 
   return {
@@ -284,7 +284,7 @@ function captureVisibleVisuals(root: HTMLElement): VisibleVisualElement[] {
     if (seen.has(duplicateKey)) continue;
     seen.add(duplicateKey);
 
-    const data = copyVisibleDataset(element, owner);
+    const data = copyVisibleDataset(element, root);
     const classes = [
       ...new Set([
         ...element.classList,
@@ -458,6 +458,7 @@ function installDomObserver(): void {
       "aria-hidden",
       "aria-disabled",
       "disabled",
+      "data-slot-id",
     ],
   });
 }
@@ -484,6 +485,7 @@ async function pollStatus(): Promise<void> {
   while (true) {
     try {
       const status = await localJson<{
+        startedAt?: number;
         capture?: { active?: boolean };
         connection?: string;
         observation?: { rawForGameSlugs?: string[] };
@@ -491,20 +493,30 @@ async function pollStatus(): Promise<void> {
       captureActive = Boolean(status.capture?.active);
       rawForGameSlugs = new Set(status.observation?.rawForGameSlugs ?? []);
       const modRawActive = isModRawActive();
+      const shouldResync = shouldResyncServer(
+        connected,
+        serverStartedAt,
+        status.startedAt,
+      );
+      serverStartedAt = status.startedAt ?? serverStartedAt;
       setConnection(true);
       if (
+        shouldResync ||
         (captureActive && !previousCapture) ||
         (modRawActive && !previousModRaw)
       ) {
         const visible = captureVisiblePage();
+        const includeRaw =
+          captureActive || modRawActive || (shouldResync && shouldReadRaw());
         await postObservation({
           timestamp: Date.now(),
           source: "initial",
-          eventName:
-            captureActive && !previousCapture
+          eventName: shouldResync
+            ? "server-synchronized"
+            : captureActive && !previousCapture
               ? "developer-capture-started"
               : "mod-observation-started",
-          raw: captureInitialPageState(),
+          ...(includeRaw ? { raw: captureInitialPageState() } : {}),
           visibleBefore: lastVisible,
           visibleAfter: visible,
         });
@@ -1002,16 +1014,18 @@ function visualContainerId(
 
 function copyVisibleDataset(
   element: HTMLElement,
-  owner: HTMLElement | undefined,
+  root: HTMLElement,
 ): Record<string, string> {
   const data: Record<string, string> = {};
-  for (const source of [owner, element]) {
-    if (!source) continue;
-    for (const [key, value] of Object.entries(source.dataset).slice(0, 20)) {
+  let current: HTMLElement | null = element;
+  for (let depth = 0; current && depth < 10; depth += 1) {
+    for (const [key, value] of Object.entries(current.dataset).slice(0, 20)) {
       if (Object.keys(data).length >= 20) break;
-      if (value === undefined) continue;
+      if (value === undefined || key in data) continue;
       data[key.slice(0, 120)] = value.slice(0, 500);
     }
+    if (current === root || Object.keys(data).length >= 20) break;
+    current = current.parentElement;
   }
   return data;
 }
@@ -1122,9 +1136,11 @@ function visibleSignature(value: VisiblePageSnapshot): string {
     text: value.text,
     actions: value.actions,
     fields: value.fields,
+    ruleLinks: value.ruleLinks,
     visuals: value.visuals?.map((visual) => ({
       key: visual.key,
       containerId: visual.containerId,
+      data: visual.data,
       url: visual.asset.url,
       sprite: visual.asset.sprite,
     })),

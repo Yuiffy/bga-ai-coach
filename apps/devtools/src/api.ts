@@ -3,6 +3,7 @@ import type {
   CoachAskResponse,
   CoachConversation,
   PublicLLMSettings,
+  VisiblePageSnapshot,
 } from "@bga-ai-coach/protocol";
 
 import type {
@@ -28,7 +29,12 @@ export const api = {
     request<RulesResponse>(`/api/games/${encodeURIComponent(gameSlug)}/rules`),
   discoverRules: (
     identity: NonNullable<ServerStatus["latestContext"]>["identity"],
-  ) => request("/api/rules/discover", { method: "POST", body: { identity } }),
+    visiblePage?: VisiblePageSnapshot,
+  ) =>
+    request("/api/rules/discover", {
+      method: "POST",
+      body: { identity, visiblePage },
+    }),
   coachConversation: (id: string) =>
     request<CoachConversation>(
       `/api/coach/conversations/${encodeURIComponent(id)}`,

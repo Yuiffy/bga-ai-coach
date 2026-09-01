@@ -134,13 +134,33 @@ Every recognized game starts in Generic Mode, even when no Mod exists. It can:
 - inspect bounded visible page text and visible actions;
 - retain exposed card/tile/token asset URLs, DOM identifiers, and sprite-sheet crop coordinates;
 - keep a redacted recent-event timeline;
-- discover and index an available BGA Game Help, wiki, or supplied rules source;
+- discover visible and Mod-declared rule links, then index public HTML or PDF rulebooks;
 - supply the complete normalized rule bundle as a stable prompt prefix;
 - persist table-scoped Coach conversations in local SQLite;
 - answer rules questions and summarize safe visible context.
 
-If discovery cannot verify a usable page, the UI says **No rule source found.** A future release will
-add first-class PDF/Markdown import; V0.1 already exposes a manual HTML/text source API.
+Discovery keeps looking for richer sources after a BGA summary has already been indexed. Complete
+PDF rulebooks are placed before summaries in the Coach rule bundle. If no usable source can be
+verified, the UI says **No rule source found.**
+
+### Rulebook Discovery and PDF Fallback
+
+Automatic discovery is best-effort. It unwraps BGA outbound links, follows rule-related links from
+HTML pages, and accepts public HTTPS HTML and PDF sources. Redirects, document sizes, page counts,
+and link depth are bounded. External hosts are resolved before every fetch; loopback, private,
+link-local, reserved, and cloud-metadata addresses are rejected.
+
+Some sites, including BoardGameGeek file downloads, may require a signed-in browser or CAPTCHA.
+BGA AI Coach does not bypass those controls or copy browser cookies into the local server. Download
+the rulebook normally, then import the local PDF:
+
+```bash
+pnpm --filter @bga-ai-coach/server rules:import -- --game yro --file "C:\absolute\path\YRO_rulebook.pdf" --title "YRO Official English Rulebook" --language en --source-url https://boardgamegeek.com/filepage/283886/yro-rulebook
+```
+
+The command extracts rule chunks into the local SQLite database. It does not copy the PDF into the
+repository. The YRO Mod declares the stable BGG file page as its official English rulebook source;
+the same command works for any recognized BGA game slug.
 
 ## Game Mods
 
@@ -245,7 +265,8 @@ V0.1 intentionally does not include:
 - cloud accounts, sync, SaaS, payments, or mobile support.
 
 Automatic rules discovery is best-effort because BGA games do not share one guaranteed public rules
-URL. Unknown fields are discarded in Generic Mode rather than sent to an LLM.
+URL and some external rulebooks require browser authentication. Unknown fields are discarded in
+Generic Mode rather than sent to an LLM.
 
 ## Contributing
 

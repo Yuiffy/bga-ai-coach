@@ -20,7 +20,7 @@ extensible, and then intelligent. A game without a Mod must still have useful ru
 │       ├──── opt-in capture + learning evidence          │
 │       └──── recent safe event buffer                    │
 │                                                        │
-│ Rule discovery -> HTML chunker -> full rule bundle     │
+│ Rule discovery -> HTML/PDF parsers -> full rule bundle │
 │ SQLite conversations -> stable prompt prefix -> Coach  │
 └───────────────┬───────────────────────────────┬─────────┘
                 │                               │
@@ -75,8 +75,11 @@ BGA tab or DevTools read from recovering the stored API key.
 5. A raw-enabled Mod may inspect the transient envelope locally, but only its explicit public or
    current-player visibility claims are copied into safe context. Missing capabilities fall back to
    Generic Mode.
-6. Coach requests load every normalized rule chunk in stable order, prepend the complete bundle,
-   append the persisted conversation and current safe context, and call the configured provider.
+6. Rule discovery consumes Mod sources and visible BGA links, recursively checks bounded public
+   HTTPS HTML/PDF candidates, and can add a complete rulebook after a summary is already cached.
+7. Coach requests load every normalized rule chunk with official PDFs first, prepend the complete
+   bundle, append the persisted conversation and current safe context, and call the configured
+   provider.
 
 ## Visual fallback
 
@@ -96,6 +99,7 @@ normal play. The default `.data/` and `sessions/` contents are ignored by Git.
 
 ## Network defaults
 
-The server binds to `127.0.0.1` and allows only known BGA and local development origins. The
-DevTools Vite server also binds to loopback. Exposing either service to a LAN is unsupported by
-default and can leak captured sessions or provider access.
+The server binds to `127.0.0.1` and allows only known BGA and local development origins. Rulebook
+fetches accept public HTTPS only and reject private/reserved destinations after DNS resolution and
+on every redirect. The DevTools Vite server also binds to loopback. Exposing either service to a LAN
+is unsupported by default and can leak captured sessions or provider access.

@@ -32,7 +32,9 @@ describe("Coach full-rule conversations", () => {
         </main>`,
         { headers: { "content-type": "text/html; charset=utf-8" } },
       );
-    const discovery = new RuleDiscoveryService(rules, fetchImplementation);
+    const discovery = new RuleDiscoveryService(rules, {
+      fetchImplementation,
+    });
     const providerRequests: LLMRequest[] = [];
     const provider: LLMProvider = {
       chat: vi.fn(async (request) => {

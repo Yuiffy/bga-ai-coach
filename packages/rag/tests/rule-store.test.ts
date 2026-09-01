@@ -62,4 +62,45 @@ describe("Rule bundle storage", () => {
     store = new RuleStore(":memory:");
     expect(store.listChunks("sample")).toEqual([]);
   });
+
+  it("places complete PDF rules before BGA summaries", () => {
+    store = new RuleStore(":memory:");
+    const summary: RulesSource = {
+      id: "auto:summary",
+      gameSlug: "sample",
+      type: "bga-gamehelp",
+      title: "BGA Help",
+    };
+    const pdf: RulesSource = {
+      id: "local:pdf",
+      gameSlug: "sample",
+      type: "official-pdf",
+      title: "Official Rulebook",
+    };
+    store.indexSource(summary, [
+      {
+        id: "summary-chunk",
+        gameSlug: "sample",
+        sourceId: summary.id,
+        title: "Summary",
+        headingPath: [],
+        text: "A short summary of the combat phase.",
+      },
+    ]);
+    store.indexSource(pdf, [
+      {
+        id: "pdf-chunk",
+        gameSlug: "sample",
+        sourceId: pdf.id,
+        title: "Page 5",
+        headingPath: ["Official Rulebook", "Page 5"],
+        text: "The complete combat rule from the official rulebook.",
+      },
+    ]);
+
+    expect(store.listChunks("sample").map((chunk) => chunk.sourceId)).toEqual([
+      pdf.id,
+      summary.id,
+    ]);
+  });
 });

@@ -1,12 +1,12 @@
 # Third-party License Review
 
-The dependency lockfile was reviewed on 2026-08-31 with `pnpm licenses list --json`.
+The dependency lockfile was reviewed on 2026-09-01 with `pnpm licenses list --json`.
 
 License families present in the complete development and production graph:
 
 | License      | Packages | Notes                                                                            |
 | ------------ | -------: | -------------------------------------------------------------------------------- |
-| MIT          |      202 | Includes Fastify, React, Vite, Zod, Cheerio, and most tooling.                   |
+| MIT          |      203 | Includes Fastify, React, Vite, Zod, Cheerio, UnPDF, and most tooling.            |
 | ISC          |       17 | Permissive. Includes Lucide package dependencies.                                |
 | BSD-2-Clause |        8 | Permissive DOM parsing dependencies.                                             |
 | BSD-3-Clause |        5 | Permissive runtime/build dependencies.                                           |

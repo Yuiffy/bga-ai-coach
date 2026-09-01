@@ -82,9 +82,7 @@ export class CoachService {
   async ask(request: CoachAskRequest): Promise<CoachAskResponse> {
     const context =
       this.#contexts.getForTable(request.identity) ?? emptyContext(request);
-    if (this.#rules.status(request.identity.gameSlug).status === "missing") {
-      await this.#discovery.discover(request.identity, context.visiblePage);
-    }
+    await this.#discovery.discover(request.identity, context.visiblePage);
 
     const bundle = prepareRuleBundle(this.#rules, request.identity.gameSlug);
     const stored = this.#resolveConversation(request, bundle.summary);

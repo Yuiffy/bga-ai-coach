@@ -39,7 +39,10 @@ export function RulesView({
     setBusy(true);
     setMessage(undefined);
     try {
-      const result = (await api.discoverRules(identity)) as {
+      const result = (await api.discoverRules(
+        identity,
+        status.latestContext?.visiblePage,
+      )) as {
         message?: string;
         status: string;
       };

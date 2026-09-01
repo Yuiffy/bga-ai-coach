@@ -101,10 +101,21 @@ export class RuleStore {
   listChunks(gameSlug: string): RuleChunk[] {
     const rows = this.#database
       .prepare(
-        `SELECT id, game_slug, source_id, title, heading_path, text, source_url
-           FROM rule_chunks_fts
-          WHERE game_slug = ?
-          ORDER BY source_id ASC, rowid ASC`,
+        `SELECT chunks.id, chunks.game_slug, chunks.source_id, chunks.title,
+                chunks.heading_path, chunks.text, chunks.source_url
+           FROM rule_chunks_fts AS chunks
+           JOIN rule_sources AS sources ON sources.id = chunks.source_id
+          WHERE chunks.game_slug = ?
+          ORDER BY CASE sources.type
+                     WHEN 'official-pdf' THEN 0
+                     WHEN 'manual' THEN 1
+                     WHEN 'official-html' THEN 2
+                     WHEN 'bga-gamehelp' THEN 3
+                     WHEN 'bga-wiki' THEN 4
+                     ELSE 5
+                   END,
+                   chunks.source_id ASC,
+                   chunks.rowid ASC`,
       )
       .all(gameSlug) as unknown as ChunkRow[];
 

@@ -78,6 +78,63 @@ describe("YRO capture parser", () => {
     );
   });
 
+  it("reconstructs public tableau cards and positions from visible slot metadata", () => {
+    const visibleContext: GenericGameContext = {
+      ...context,
+      visiblePage: {
+        ...context.visiblePage,
+        visuals: [
+          ...(context.visiblePage.visuals ?? []).map((visual) =>
+            visual.id === "yroCard-9-front"
+              ? {
+                  ...visual,
+                  containerId: "playerTableau_1",
+                  data: { slotId: "2_1" },
+                }
+              : visual,
+          ),
+          {
+            key: "yroCard-73-front",
+            id: "yroCard-73-front",
+            containerId: "playerTableau_2",
+            data: { slotId: "0_1" },
+            asset: {
+              kind: "background",
+              url: "https://x.boardgamearena.net/data/themereleases/current/games/yro/version/img/Cards.jpg",
+              sprite: { columns: 10, rows: 6, column: 8, row: 1 },
+            },
+          },
+        ],
+      },
+    };
+    const result = yroMod.parser!.createInitialState(
+      visibleContext,
+      observation(fixture.initialRaw, "visible-tableau"),
+    );
+
+    expect(result.state.currentPlayerHand).toEqual([]);
+    expect(result.state.tableau).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 9,
+          typeId: 102,
+          name: "Cat Spy",
+          ownerId: "1",
+          zone: "playerTableau",
+          position: { row: 1, column: 2 },
+        }),
+        expect.objectContaining({
+          id: 73,
+          typeId: 117,
+          name: "Strategist",
+          ownerId: "2",
+          zone: "playerTableau",
+          position: { row: 1, column: 0 },
+        }),
+      ]),
+    );
+  });
+
   it("translates operation history, builds a score ledger, and deduplicates replayed packets", () => {
     const initial = yroMod.parser!.createInitialState(
       context,

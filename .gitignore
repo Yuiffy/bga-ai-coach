@@ -3,6 +3,7 @@ dist/
 .vite/
 .data/
 coverage/
+tmp/
 *.log
 .DS_Store
 
