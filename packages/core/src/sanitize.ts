@@ -175,6 +175,17 @@ function sanitizeVisiblePage(value?: VisiblePageSnapshot): VisiblePageSnapshot {
 
   return {
     ...(value.title ? { title: boundString(value.title, 500) } : {}),
+    ...(value.logs?.length
+      ? {
+          logs: value.logs
+            .slice(-40)
+            .map((log) => ({
+              id: boundString(log.id, 200),
+              text: boundString(log.text, 1_000),
+            }))
+            .filter((log) => log.id && log.text),
+        }
+      : {}),
     ...(value.text ? { text: boundString(value.text) } : {}),
     ...(actions?.length ? { actions } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),

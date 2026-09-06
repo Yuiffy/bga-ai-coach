@@ -16,6 +16,6 @@ declare const GM:
         onload(response: { status: number; responseText: string }): void;
         onerror(response: unknown): void;
         ontimeout(): void;
-      }): void;
+      }): { abort(): void } | void;
     }
   | undefined;

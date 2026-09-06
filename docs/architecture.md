@@ -78,8 +78,22 @@ BGA tab or DevTools read from recovering the stored API key.
 6. Rule discovery consumes Mod sources and visible BGA links, recursively checks bounded public
    HTTPS HTML/PDF candidates, and can add a complete rulebook after a summary is already cached.
 7. Coach requests load every normalized rule chunk with official PDFs first, prepend the complete
-   bundle, append the persisted conversation and current safe context, and call the configured
+   bundle, append a bounded selection of conversation messages and current safe context, and call the configured
    provider.
+
+## Automatic companion
+
+The userscript's opt-in scheduler reads table-scoped sanitized context, including bounded visible
+action logs. It coalesces meaningful changes and excludes clocks and layout-only changes. A player
+question preempts an automatic request through an AbortSignal and userscript transport cancellation;
+the server propagates response disconnects to the provider and checks cancellation before persisting
+the answer. Automatic/manual metadata survives SQLite restoration. Updating a rule bundle preserves
+the conversation. Old snapshots are retained locally but excluded from subsequent prompt history,
+which is limited to 16 turns and 24,000 question/answer characters.
+
+The panel can read paginated indexed rule chunks and open sources directly. Speech synthesis and
+optional recognition run in the browser; the local server has no audio endpoints. See
+[companion mode](companion-mode.md) for browser support and scheduling limits.
 
 ## Visual fallback
 

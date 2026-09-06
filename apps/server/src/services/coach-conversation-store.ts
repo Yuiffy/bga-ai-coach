@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import type {
   CoachCitation,
   CoachMode,
+  CoachNarration,
   CoachRuleBundle,
   GameIdentity,
 } from "@bga-ai-coach/protocol";
@@ -26,6 +27,7 @@ interface ConversationRow {
 }
 
 interface TurnRow {
+  narration_json: string | null;
   id: string;
   mode: CoachMode;
   question: string;
@@ -36,6 +38,7 @@ interface TurnRow {
 }
 
 export interface StoredCoachTurn {
+  narration?: CoachNarration;
   id: string;
   mode: CoachMode;
   question: string;
@@ -115,7 +118,7 @@ export class CoachConversationStore {
     if (!row) return undefined;
     const turns = this.#database
       .prepare(
-        `SELECT id, mode, question, user_prompt, answer, citations_json, created_at
+        `SELECT id, mode, question, user_prompt, answer, citations_json, narration_json, created_at
            FROM coach_turns
           WHERE conversation_id = ?
           ORDER BY sequence ASC`,
@@ -144,6 +147,9 @@ export class CoachConversationStore {
         userPrompt: turn.user_prompt,
         answer: turn.answer,
         citations: parseCitations(turn.citations_json),
+        ...(turn.narration_json
+          ? { narration: JSON.parse(turn.narration_json) as CoachNarration }
+          : {}),
         createdAt: turn.created_at,
       })),
       createdAt: row.created_at,
@@ -168,8 +174,8 @@ export class CoachConversationStore {
         .prepare(
           `INSERT INTO coach_turns (
             id, conversation_id, sequence, mode, question, user_prompt,
-            answer, citations_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            answer, citations_json, created_at, narration_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           turn.id,
@@ -181,6 +187,7 @@ export class CoachConversationStore {
           turn.answer,
           JSON.stringify(turn.citations),
           turn.createdAt,
+          turn.narration ? JSON.stringify(turn.narration) : null,
         );
       this.#database
         .prepare("UPDATE coach_conversations SET updated_at = ? WHERE id = ?")
@@ -191,6 +198,25 @@ export class CoachConversationStore {
       throw error;
     }
     return this.get(conversationId)!;
+  }
+
+  updateRuleBundle(
+    id: string,
+    bundle: CoachRuleBundle,
+  ): StoredCoachConversation {
+    this.#database
+      .prepare(
+        `UPDATE coach_conversations SET rule_bundle_version = ?,
+      rule_source_count = ?, rule_chunk_count = ?, rule_character_count = ? WHERE id = ?`,
+      )
+      .run(
+        bundle.version,
+        bundle.sourceCount,
+        bundle.chunkCount,
+        bundle.characterCount,
+        id,
+      );
+    return this.get(id)!;
   }
 
   #migrate(): void {
@@ -227,6 +253,13 @@ export class CoachConversationStore {
       CREATE INDEX IF NOT EXISTS coach_conversations_scope_updated
         ON coach_conversations(game_slug, table_id, updated_at DESC);
     `);
+    const columns = this.#database
+      .prepare("PRAGMA table_info(coach_turns)")
+      .all() as { name: string }[];
+    if (!columns.some((column) => column.name === "narration_json"))
+      this.#database.exec(
+        "ALTER TABLE coach_turns ADD COLUMN narration_json TEXT;",
+      );
   }
 }
 

@@ -80,6 +80,7 @@ export interface VisiblePageSnapshot {
   fields?: Record<string, JsonScalar>;
   ruleLinks?: VisibleRuleLink[];
   visuals?: VisibleVisualElement[];
+  logs?: Array<{ id: string; text: string }>;
 }
 
 export interface GenericEvent {
@@ -157,6 +158,7 @@ export interface LLMMessage {
 }
 
 export interface LLMRequest {
+  signal?: AbortSignal;
   model?: string;
   messages: LLMMessage[];
   temperature?: number;
@@ -186,9 +188,17 @@ export interface CoachAskRequest {
   identity: GameIdentity;
   question: string;
   conversationId?: string;
+  narration?: CoachNarration;
+}
+
+export interface CoachNarration {
+  kind: "introduction" | "update";
+  detail: "brief" | "normal" | "detailed";
+  changes: string[];
 }
 
 export interface CoachCitation {
+  label?: string;
   chunkId: string;
   title: string;
   sourceUrl?: string;
@@ -208,6 +218,7 @@ export interface CoachConversationMessage {
   createdAt: number;
   mode?: CoachMode;
   citations?: CoachCitation[];
+  narration?: CoachNarration;
 }
 
 export interface CoachConversation {
@@ -304,6 +315,17 @@ const VisibleVisualElementSchema = z
 
 export const VisiblePageSnapshotSchema = z
   .object({
+    logs: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(200),
+            text: z.string().min(1).max(1_000),
+          })
+          .strict(),
+      )
+      .max(40)
+      .optional(),
     title: z.string().max(500).optional(),
     text: z.string().max(BOUNDED_TEXT).optional(),
     actions: z.array(VisibleActionSchema).max(100).optional(),
@@ -352,6 +374,14 @@ export const CoachAskRequestSchema = z
     identity: GameIdentitySchema,
     question: z.string().trim().min(1).max(4_000),
     conversationId: z.string().uuid().optional(),
+    narration: z
+      .object({
+        kind: z.enum(["introduction", "update"]),
+        detail: z.enum(["brief", "normal", "detailed"]),
+        changes: z.array(z.string().min(1).max(1_000)).max(40),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

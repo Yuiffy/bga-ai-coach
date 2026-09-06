@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>教练演示桌 | Board Game Arena</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        letter-spacing: 0;
+      }
+      body {
+        margin: 0;
+        background: #f2f4f2;
+        color: #334b3d;
+        font:
+          14px "Segoe UI",
+          "Microsoft YaHei",
+          sans-serif;
+      }
+      .preview-header {
+        padding: 20px 28px;
+        background: #fff;
+        border-bottom: 1px solid #d9dfda;
+      }
+      .preview-header strong {
+        font-size: 18px;
+      }
+      .preview-header span {
+        margin-left: 14px;
+        color: #7d857e;
+        font-size: 12px;
+      }
+      main {
+        padding: 34px 28px;
+        max-width: 790px;
+      }
+      h1 {
+        font-size: 24px;
+        margin: 0 0 22px;
+      }
+      h2 {
+        font-size: 14px;
+        margin-top: 30px;
+      }
+      .scoreboard {
+        display: flex;
+        gap: 30px;
+        padding: 20px 0;
+        border-block: 1px solid #cbd5cd;
+      }
+      .scoreboard strong {
+        display: block;
+        font-size: 30px;
+        margin-top: 8px;
+        color: #2d7751;
+      }
+      .scoreboard > div:nth-child(2) strong {
+        color: #a45347;
+      }
+      .tabletop {
+        margin: 25px 0;
+        display: flex;
+        gap: 14px;
+      }
+      .tile {
+        width: 114px;
+        height: 150px;
+        border: 1px solid #cbd5cd;
+        border-radius: 6px;
+        background: white;
+        padding: 18px 12px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .tile b {
+        font-size: 36px;
+        font-weight: 500;
+        color: #668873;
+      }
+      .tile:nth-child(2) b {
+        color: #9b654e;
+      }
+      #generalactions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        padding: 9px 14px;
+        border: 1px solid #b8c6bc;
+        border-radius: 5px;
+        background: #fff;
+        color: #344e3e;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #e6eee8;
+      }
+      .log {
+        padding: 10px 0;
+        border-bottom: 1px solid #dbe1dc;
+        color: #738077;
+        font-size: 12px;
+      }
+      @media (max-width: 600px) {
+        main {
+          padding: 22px 18px;
+        }
+        .preview-header {
+          padding: 16px 18px;
+        }
+        .preview-header span {
+          display: block;
+          margin: 7px 0 0;
+        }
+        .tile {
+          width: 90px;
+          height: 125px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="preview-header">
+      <strong>BGA AI Coach</strong><span>交互预览 · 模拟对局与模型回复</span>
+    </div>
+    <main id="game_play_area">
+      <h1 id="pagemaintitletext">轮到你了：招募或获得金币</h1>
+      <div class="scoreboard">
+        <div>
+          你的金币<strong data-coach-field="your_coins" id="your_coins"
+            >3</strong
+          >
+        </div>
+        <div>
+          其他玩家分数<strong data-coach-field="other_score" id="other_score"
+            >2</strong
+          >
+        </div>
+        <div>回合<strong data-coach-field="round" id="round">1</strong></div>
+      </div>
+      <div class="tabletop" aria-label="公开展示区">
+        <div class="tile">
+          <b>01</b><span>向导<br />费用 2 金币</span>
+        </div>
+        <div class="tile">
+          <b>02</b><span>工匠<br />费用 3 金币</span>
+        </div>
+        <div class="tile">
+          <b>03</b><span>学者<br />费用 2 金币</span>
+        </div>
+      </div>
+      <div id="generalactions">
+        <button id="my-action">我的行动</button
+        ><button id="other-action">其他玩家行动</button
+        ><button id="new-table">新对局</button>
+      </div>
+      <h2>公开行动记录</h2>
+      <div id="logs">
+        <div class="log" id="log-0">演示对局开始，当前为第 1 回合。</div>
+      </div>
+    </main>
+    <script>
+      window.g_gamedatas = { game_name: "coachpreview", player_id: "7" };
+      if (!new URL(location.href).searchParams.has("table"))
+        history.replaceState(null, "", "?table=preview-1");
+      const source = {
+        id: "preview-rules",
+        gameSlug: "coachpreview",
+        type: "manual",
+        title: "演示规则（模拟）",
+        language: "zh-CN",
+        url: "https://boardgamearena.com/gamepanel?game=yro",
+      };
+      const chunks = [
+        {
+          id: "preview-recruit",
+          sourceId: source.id,
+          gameSlug: "coachpreview",
+          title: "招募与费用",
+          headingPath: ["回合流程"],
+          text: "本预览使用模拟规则：选择一名公开角色，支付其金币费用后，将其放入自己的区域。向导费用为 2 金币，工匠为 3 金币，学者为 2 金币。",
+          sourceUrl: source.url,
+        },
+        {
+          id: "preview-scoring",
+          sourceId: source.id,
+          gameSlug: "coachpreview",
+          title: "目标与计分",
+          headingPath: ["游戏结束"],
+          text: "本预览使用模拟规则：每完成一个目标获得 1 分。第 5 回合结束后进行最终计分。该演示只用于验证教练交互。",
+          sourceUrl: source.url,
+        },
+      ];
+      const contexts = new Map();
+      const conversations = new Map(
+        JSON.parse(localStorage.getItem("coach-preview-history") || "[]"),
+      );
+      window.coachPreview = {
+        requests: [],
+        delay: 900,
+        aborts: 0,
+        failures: 0,
+      };
+      window.GM = {
+        xmlHttpRequest(options) {
+          const url = new URL(options.url),
+            body = options.data ? JSON.parse(options.data) : undefined;
+          const record = { path: url.pathname, body, aborted: false };
+          window.coachPreview.requests.push(record);
+          let timer;
+          const reply = (value, status = 200) =>
+            options.onload({ status, responseText: JSON.stringify(value) });
+          if (url.pathname === "/api/events") {
+            const old = contexts.get(body.identity.tableId);
+            const context = {
+              identity: body.identity,
+              visiblePage: body.visibleAfter || old?.visiblePage || {},
+              recentEvents: [
+                ...(old?.recentEvents || []),
+                {
+                  id: crypto.randomUUID(),
+                  timestamp: body.timestamp,
+                  source: body.source,
+                },
+              ].slice(-40),
+            };
+            contexts.set(body.identity.tableId, context);
+            reply({ context });
+          } else if (url.pathname === "/api/status")
+            reply({
+              startedAt: 1,
+              ai: { baseUrl: "local-preview", model: "Preview" },
+            });
+          else if (url.pathname === "/api/context/table")
+            reply({
+              context: contexts.get(url.searchParams.get("tableId")) || null,
+            });
+          else if (url.pathname.endsWith("/rules/chunks")) {
+            const q = url.searchParams.get("q"),
+              chunkId = url.searchParams.get("chunkId");
+            const matches = chunks.filter(
+              (chunk) =>
+                (!q || (chunk.title + chunk.text).includes(q)) &&
+                (!chunkId || chunk.id === chunkId),
+            );
+            reply({ chunks: matches, total: matches.length });
+          } else if (url.pathname.endsWith("/rules"))
+            reply({ sourceCount: 1, chunkCount: 2, sources: [source] });
+          else if (url.pathname === "/api/rules/discover")
+            reply({ status: "indexed", chunkCount: 2 });
+          else if (url.pathname.startsWith("/api/coach/conversations/")) {
+            const conversation = conversations.get(
+              url.pathname.split("/").at(-1),
+            );
+            reply(
+              conversation || { error: "Conversation not found." },
+              conversation ? 200 : 404,
+            );
+          } else if (url.pathname === "/api/coach/ask") {
+            timer = setTimeout(() => {
+              if (window.coachPreview.failures > 0) {
+                window.coachPreview.failures--;
+                reply({ error: "模拟模型暂时不可用" }, 503);
+                return;
+              }
+              const conversation = conversations.get(body.conversationId) || {
+                id: crypto.randomUUID(),
+                identity: body.identity,
+                ruleBundle: {
+                  version: "preview-v1",
+                  sourceCount: 1,
+                  chunkCount: 2,
+                  characterCount: 400,
+                },
+                messages: [],
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+              };
+              const content =
+                body.narration?.kind === "introduction"
+                  ? "欢迎来到这张演示桌。你将招募角色并完成目标；第 5 回合结束后，按完成的目标计分。[R2]\n\n每回合先看当前金币，再选择招募或获得金币。你现在有 3 枚金币，公开区的向导和学者各需 2 枚，工匠需 3 枚。[R1]\n\n先认清支付费用和结算效果这两个步骤。当前可选项的费用都已列在公开区，我们可以逐一看清它们的规则。"
+                  : body.narration
+                    ? `刚才的公开变化是：\n${
+                        body.narration.changes
+                          .filter((change) =>
+                            change.startsWith("Visible log: "),
+                          )
+                          .map((change) => change.slice(13))
+                          .join("\n") || "当前可选操作发生了变化。"
+                      }\n\n招募时先支付公开的费用，再结算角色效果。当前金币和分数以桌面上最新显示为准。[R1]`
+                    : `关于“${body.question}”：\n\n这张演示桌中，招募需要先支付角色上列出的金币。向导的费用为 2 枚金币，支付后再结算效果。[R1]\n\n如果你指的是另一条规则，可以继续追问。`;
+              const id = crypto.randomUUID(),
+                createdAt = Date.now();
+              const citations = [
+                {
+                  label: "R1",
+                  chunkId: chunks[0].id,
+                  title: chunks[0].title,
+                  sourceUrl: source.url,
+                },
+              ];
+              conversation.messages.push(
+                {
+                  id: id + ":user",
+                  role: "user",
+                  content: body.question,
+                  narration: body.narration,
+                  createdAt,
+                },
+                {
+                  id: id + ":assistant",
+                  role: "assistant",
+                  content,
+                  narration: body.narration,
+                  citations,
+                  createdAt,
+                },
+              );
+              conversation.updatedAt = createdAt;
+              conversations.set(conversation.id, conversation);
+              localStorage.setItem(
+                "coach-preview-history",
+                JSON.stringify([...conversations]),
+              );
+              reply({
+                conversation,
+                answer: content,
+                citations,
+                providerConfigured: true,
+                mode: body.mode,
+              });
+            }, window.coachPreview.delay);
+          } else reply({});
+          return {
+            abort() {
+              record.aborted = true;
+              window.coachPreview.aborts++;
+              clearTimeout(timer);
+            },
+          };
+        },
+      };
+      let logId = 0;
+      const log = (text) => {
+        const row = document.createElement("div");
+        row.className = "log";
+        row.id = "log-" + ++logId;
+        row.textContent = text;
+        document.querySelector("#logs").append(row);
+      };
+      document.querySelector("#my-action").onclick = () => {
+        document.querySelector("#your_coins").textContent = "1";
+        log("你支付 2 枚金币，招募了向导。");
+      };
+      document.querySelector("#other-action").onclick = () => {
+        document.querySelector("#other_score").textContent = String(
+          Number(document.querySelector("#other_score").textContent) + 1,
+        );
+        log("其他玩家完成了一个目标，获得 1 分。");
+      };
+      document.querySelector("#new-table").onclick = () => {
+        const url = new URL(location.href);
+        url.searchParams.set("table", "preview-" + Date.now());
+        history.replaceState(null, "", url);
+        document.querySelector("#your_coins").textContent = "3";
+        document.querySelector("#other_score").textContent = "2";
+        document.querySelector("#logs").replaceChildren();
+        log("新演示对局开始。");
+      };
+    </script>
+    <script src="/bga-ai-coach.user.js"></script>
+  </body>
+</html>

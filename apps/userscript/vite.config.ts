@@ -1,8 +1,16 @@
 import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 
 import { defineConfig, type Plugin } from "vite";
 
 import packageJson from "./package.json";
+
+const require = createRequire(import.meta.url);
+const iconLicense = readFileSync(
+  resolve(require.resolve("lucide/package.json"), "../LICENSE"),
+  "utf8",
+);
 
 const metadata = `// ==UserScript==
 // @name         BGA AI Coach
@@ -44,7 +52,7 @@ function userscriptMetadata(): Plugin {
     generateBundle(_options, bundle) {
       for (const output of Object.values(bundle)) {
         if (output.type === "chunk" && output.fileName.endsWith(".user.js")) {
-          output.code = `${metadata}\n${output.code}`;
+          output.code = `${metadata}\n/*\n${iconLicense}\n*/\n${output.code}`;
         }
       }
     },

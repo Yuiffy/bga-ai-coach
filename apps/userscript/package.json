@@ -1,6 +1,6 @@
 {
   "name": "@bga-ai-coach/userscript",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,7 +9,8 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@bga-ai-coach/protocol": "workspace:*"
+    "@bga-ai-coach/protocol": "workspace:*",
+    "lucide": "^1.41.0"
   },
   "devDependencies": {
     "vite": "^7.1.3"

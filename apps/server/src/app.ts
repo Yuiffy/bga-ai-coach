@@ -2,6 +2,8 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { GenericContextStore, ModRegistry } from "@bga-ai-coach/core";
 import arnakMod from "@bga-ai-coach/mod-arnak";
@@ -127,6 +129,22 @@ export async function createCoachServer(
   };
 
   app.get("/healthz", async () => ({ ok: true, version: VERSION }));
+  app.get("/userscript/bga-ai-coach.user.js", async (_request, reply) => {
+    try {
+      const script = await readFile(
+        join(config.projectRoot, "apps/userscript/dist/bga-ai-coach.user.js"),
+        "utf8",
+      );
+      return reply
+        .header("cache-control", "no-store")
+        .type("application/javascript; charset=utf-8")
+        .send(script);
+    } catch {
+      return reply
+        .code(404)
+        .send({ error: "Build the userscript with pnpm build first." });
+    }
+  });
   app.get("/api/status", async () => publicStatus());
 
   app.get("/api/ws", { websocket: true }, (socket) => {
@@ -194,6 +212,16 @@ export async function createCoachServer(
     contexts: contexts.list(),
   }));
 
+  app.get("/api/context/table", async (request, reply) => {
+    const parsed = GameIdentitySchema.safeParse({
+      ...(request.query as object),
+      platform: "bga",
+    });
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    return { context: contexts.getForTable(parsed.data) ?? null };
+  });
+
   app.get("/api/events", async () => ({
     identity: contexts.latest()?.identity,
     events: contexts.latest()?.recentEvents ?? [],
@@ -209,6 +237,41 @@ export async function createCoachServer(
         rules.status(slug).status === "missing"
           ? "No rule source found."
           : undefined,
+    };
+  });
+
+  app.get("/api/games/:slug/rules/chunks", async (request, reply) => {
+    const slug = parseSlug((request.params as { slug?: string }).slug);
+    if (!slug) return reply.code(400).send({ error: "Invalid game slug." });
+    const parsed = z
+      .object({
+        sourceId: z.string().max(160).optional(),
+        chunkId: z.string().max(200).optional(),
+        q: z.string().max(200).optional(),
+        offset: z.coerce.number().int().min(0).default(0),
+        limit: z.coerce.number().int().min(1).max(100).default(40),
+      })
+      .safeParse(request.query);
+    if (!parsed.success)
+      return reply.code(400).send(validationError(parsed.error));
+    const { sourceId, chunkId, q, offset, limit } = parsed.data;
+    const query = q?.trim().toLocaleLowerCase();
+    const chunks = rules
+      .listChunks(slug)
+      .filter(
+        (chunk) =>
+          (!sourceId || chunk.sourceId === sourceId) &&
+          (!chunkId || chunk.id === chunkId) &&
+          (!query ||
+            `${chunk.title}\n${chunk.headingPath.join(" ")}\n${chunk.text}`
+              .toLocaleLowerCase()
+              .includes(query)),
+      );
+    return {
+      chunks: chunks.slice(offset, offset + limit),
+      total: chunks.length,
+      offset,
+      limit,
     };
   });
 
@@ -263,9 +326,16 @@ export async function createCoachServer(
     const parsed = CoachAskRequestSchema.safeParse(request.body);
     if (!parsed.success)
       return reply.code(400).send(validationError(parsed.error));
+    const controller = new AbortController();
+    const disconnected = () => {
+      if (!reply.raw.writableEnded) controller.abort();
+    };
+    reply.raw.on("close", disconnected);
     try {
-      return await coach.ask(parsed.data);
+      return await coach.ask(parsed.data, controller.signal);
     } catch (error) {
+      if (controller.signal.aborted)
+        return reply.code(499).send({ error: "Coach request cancelled." });
       if (error instanceof ProviderNotConfiguredError) {
         return reply
           .code(409)
@@ -276,6 +346,8 @@ export async function createCoachServer(
       if (error instanceof ConversationScopeError)
         return reply.code(409).send({ error: error.message });
       throw error;
+    } finally {
+      reply.raw.off("close", disconnected);
     }
   });
 

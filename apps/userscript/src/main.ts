@@ -3,12 +3,16 @@ import type {
   CoachConversation,
   CoachConversationMessage,
   CoachMode,
+  CoachNarration,
   GameIdentity,
+  GenericGameContext,
   JsonScalar,
   ObservedEventEnvelope,
   VisibleAction,
   VisiblePageSnapshot,
   VisibleVisualElement,
+  RulesSource,
+  RuleChunk,
 } from "@bga-ai-coach/protocol";
 
 import {
@@ -19,6 +23,15 @@ import {
 import { isGameObservationEndpoint } from "./observation-policy.js";
 import { isLikelyRuleLink, normalizeVisibleRuleUrl } from "./rule-links.js";
 import { shouldResyncServer } from "./server-sync.js";
+import { AutoCoach, teachingSignature } from "./auto-coach.js";
+import {
+  coachStyles as panelStyles,
+  panelMarkup,
+  fillIcons,
+  setIcon,
+} from "./coach-panel.js";
+import { loadPreferences, savePreferences } from "./coach-preferences.js";
+import { CoachVoice } from "./coach-voice.js";
 
 const API_BASE = "http://127.0.0.1:43127";
 const HOST_ID = "bga-ai-coach-host";
@@ -36,6 +49,8 @@ let mutationTimer: number | undefined;
 let mutationCount = 0;
 
 interface CoachElements {
+  shadow: ShadowRoot;
+  launcher: HTMLButtonElement;
   host: HTMLElement;
   panel: HTMLElement;
   status: HTMLElement;
@@ -52,6 +67,37 @@ let ui: CoachElements | undefined;
 let selectedMode: CoachMode = "rules";
 let conversation: CoachConversation | undefined;
 let pendingQuestion: string | undefined;
+let conversationRevision = 0;
+let restoring = false;
+let restoreRetry: GameIdentity | undefined;
+let pendingNarration: CoachNarration | undefined;
+let activeRequest: AbortController | undefined;
+let automaticContext: GenericGameContext | undefined;
+let providerReady = false;
+let currentView = "conversation";
+let unreadCount = 0;
+let inputHoldUntil = 0;
+let voiceDraft = "";
+let lastSpokenMessage: string | undefined;
+const preferences = loadPreferences();
+const autoCoach = new AutoCoach();
+const voice = new CoachVoice(() => preferences, {
+  status: (message) => {
+    const status = ui?.shadow.querySelector<HTMLElement>(".voice-status");
+    if (status) status.textContent = message;
+    setCoachError(message);
+  },
+  changed: () => updateControls(),
+  transcript: (text) => {
+    if (ui)
+      ui.question.value =
+        `${voiceDraft}${voiceDraft && text ? " " : ""}${text}`.slice(0, 4_000);
+  },
+});
+let rulesRevision = 0;
+let rulesScope = "";
+let ruleOffset = 0;
+let focusedChunk: string | undefined;
 
 void bootstrap();
 
@@ -70,16 +116,55 @@ async function bootstrap(): Promise<void> {
   });
   void pollStatus();
   window.setInterval(refreshIdentity, 4_000);
+  if (ui) {
+    window.setInterval(() => void tickAutoCoach(), 750);
+    document.addEventListener?.("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        if (pendingNarration) interruptCoach();
+        else voice.stopSpeaking();
+        voice.stopListening();
+      }
+    });
+  }
 }
 
 function refreshIdentity(): void {
   const next = detectIdentity();
-  if (!next) return;
+  if (!next) {
+    if (identity) {
+      identity = undefined;
+      automaticContext = undefined;
+      autoCoach.reset("");
+      resetConversationView();
+      rulesRevision += 1;
+      rulesScope = "";
+      focusedChunk = undefined;
+      if (ui) {
+        element(".rule-sources").replaceChildren();
+        element(".rule-chunks").replaceChildren();
+        element(".rules-status").textContent = "等待进入游戏";
+      }
+      if (ui) ui.game.textContent = "等待游戏";
+    }
+    return;
+  }
   const changed = !identity || identityKey(identity) !== identityKey(next);
+  const scopeChanged =
+    !identity || identityScope(identity) !== identityScope(next);
   identity = next;
+  if (scopeChanged) {
+    automaticContext = undefined;
+    autoCoach.reset(identityScope(next));
+    lastVisible = undefined;
+    rulesRevision += 1;
+    rulesScope = "";
+    focusedChunk = undefined;
+    if (ui && currentView === "rules") void loadRules();
+  }
   if (ui) ui.game.textContent = next.displayName ?? next.gameSlug;
-  if (changed && ui) void restoreConversation(next);
-  if (changed && lastVisible) {
+  if (scopeChanged && ui) void restoreConversation(next);
+  if (changed) {
+    lastVisible = captureVisiblePage();
     void postObservation({
       timestamp: Date.now(),
       source: "initial",
@@ -159,9 +244,20 @@ function captureVisiblePage(): VisiblePageSnapshot {
   if (!root) return { title: document.title };
 
   const actions: VisibleAction[] = [];
-  for (const element of root.querySelectorAll<HTMLElement>(
-    'button,[role="button"],[role="menuitem"],a[href]',
-  )) {
+  const actionRoots = [
+    root,
+    ...document.querySelectorAll<HTMLElement>(
+      "#generalactions, #gameaction_status_wrap",
+    ),
+  ];
+  const actionElements = new Set(
+    actionRoots.flatMap((actionRoot) => [
+      ...actionRoot.querySelectorAll<HTMLElement>(
+        'button,[role="button"],[role="menuitem"],a[href],.bgabutton',
+      ),
+    ]),
+  );
+  for (const element of actionElements) {
     if (
       actions.length >= 80 ||
       !isVisible(element) ||
@@ -179,7 +275,8 @@ function captureVisiblePage(): VisiblePageSnapshot {
       kind:
         element instanceof HTMLButtonElement
           ? "button"
-          : element instanceof HTMLAnchorElement
+          : element instanceof HTMLAnchorElement &&
+              !element.classList.contains("bgabutton")
             ? "link"
             : element.getAttribute("role") === "menuitem"
               ? "menuitem"
@@ -201,7 +298,13 @@ function captureVisiblePage(): VisiblePageSnapshot {
     '[id*="resource" i]',
     '[id*="score" i]',
   ].join(",");
-  for (const element of root.querySelectorAll<HTMLElement>(fieldSelector)) {
+  const fieldElements = new Set([
+    ...root.querySelectorAll<HTMLElement>(fieldSelector),
+    ...document.querySelectorAll<HTMLElement>(
+      "#pagemaintitletext, #gameaction_status, #player_boards [id*='score'], #player_boards [id*='counter']",
+    ),
+  ]);
+  for (const element of fieldElements) {
     if (Object.keys(fields).length >= 120 || !isVisible(element)) continue;
     const key =
       element.dataset.coachField ??
@@ -225,6 +328,22 @@ function captureVisiblePage(): VisiblePageSnapshot {
     })
     .slice(0, 20);
   const visuals = captureVisibleVisuals(root);
+  const logs = [
+    ...document.querySelectorAll<HTMLElement>(
+      "[data-coach-log], #logs .log, #gamelogs .log",
+    ),
+  ]
+    .filter((element) => isVisible(element) && !element.closest(`#${HOST_ID}`))
+    .slice(-40)
+    .map((element) => ({
+      id: (
+        element.id ||
+        element.dataset.coachLog ||
+        visibleLabel(element, 200)
+      ).slice(0, 200),
+      text: visibleLabel(element, 1_000),
+    }))
+    .filter((log) => log.id && log.text);
 
   return {
     title: document.title.slice(0, 500),
@@ -233,6 +352,7 @@ function captureVisiblePage(): VisiblePageSnapshot {
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(ruleLinks.length ? { ruleLinks } : {}),
     ...(visuals.length ? { visuals } : {}),
+    ...(logs.length ? { logs } : {}),
   };
 }
 
@@ -471,12 +591,23 @@ async function postObservation(
 ): Promise<void> {
   if (!identity) refreshIdentity();
   if (!identity) return;
+  const requestIdentity = identity;
   try {
-    await localJson("/api/events", {
-      method: "POST",
-      body: { ...partial, identity },
-    });
+    const response = await localJson<{ context?: GenericGameContext }>(
+      "/api/events",
+      {
+        method: "POST",
+        body: { ...partial, identity: requestIdentity },
+      },
+    );
     setConnection(true);
+    if (
+      ui &&
+      response.context &&
+      identity &&
+      identityScope(identity) === identityScope(requestIdentity)
+    )
+      observeForCoach(response.context);
   } catch {
     setConnection(false);
   }
@@ -492,8 +623,10 @@ async function pollStatus(): Promise<void> {
         capture?: { active?: boolean };
         connection?: string;
         observation?: { rawForGameSlugs?: string[] };
+        ai?: { baseUrl?: string; model?: string };
       }>("/api/status");
       captureActive = Boolean(status.capture?.active);
+      providerReady = Boolean(status.ai?.baseUrl && status.ai?.model);
       rawForGameSlugs = new Set(status.observation?.rawForGameSlugs ?? []);
       const modRawActive = isModRawActive();
       const shouldResync = shouldResyncServer(
@@ -527,6 +660,30 @@ async function pollStatus(): Promise<void> {
       }
       previousCapture = captureActive;
       previousModRaw = modRawActive;
+      if (
+        restoreRetry &&
+        identity &&
+        identityScope(identity) === identityScope(restoreRetry)
+      )
+        await restoreConversation(restoreRetry);
+      if (ui && preferences.auto && identity?.tableId) {
+        const requestIdentity = identity;
+        const params = new URLSearchParams({
+          gameSlug: identity.gameSlug,
+          tableId: identity.tableId,
+        });
+        if (identity.playerId) params.set("playerId", identity.playerId);
+        const result = await localJson<{ context: GenericGameContext | null }>(
+          `/api/context/table?${params}`,
+        );
+        if (
+          result.context &&
+          identity &&
+          identityScope(identity) === identityScope(requestIdentity)
+        )
+          observeForCoach(result.context);
+      }
+      updateControls();
     } catch {
       setConnection(false);
     }
@@ -548,32 +705,8 @@ function mountCoachUi(): CoachElements {
   const host = document.createElement("div");
   host.id = HOST_ID;
   const shadow = host.attachShadow({ mode: "open" });
-  shadow.innerHTML = `
-    <style>${coachStyles}</style>
-    <button class="launcher" type="button" aria-label="Open BGA AI Coach" title="BGA AI Coach">?</button>
-    <section class="panel" aria-label="BGA AI Coach" hidden>
-      <header>
-        <div><strong>BGA AI Coach</strong><span class="game">Waiting for game</span></div>
-        <div class="header-actions">
-          <button class="new-conversation icon" type="button" aria-label="New conversation" title="New conversation">+</button>
-          <button class="close icon" type="button" aria-label="Close" title="Close">×</button>
-        </div>
-      </header>
-      <div class="connection"><span class="dot"></span><span class="status">Local server offline</span></div>
-      <div class="thread" role="log" aria-live="polite"></div>
-      <div class="composer">
-        <div class="modes" role="tablist" aria-label="Coach mode">
-          <button type="button" data-mode="rules" aria-selected="true">Rules</button>
-          <button type="button" data-mode="explain" aria-selected="false">Explain</button>
-          <button type="button" data-mode="hint" aria-selected="false">Hint</button>
-        </div>
-        <div class="compose-row">
-          <textarea id="coach-question" rows="2" placeholder="Message Coach" aria-label="Message Coach"></textarea>
-          <button class="ask" type="button" aria-label="Send message" title="Send">↑</button>
-        </div>
-        <div class="error" role="alert" hidden></div>
-      </div>
-    </section>`;
+  shadow.innerHTML = `<style>${panelStyles}</style>${panelMarkup}`;
+  fillIcons(shadow);
   document.documentElement.append(host);
 
   const launcher = shadow.querySelector<HTMLButtonElement>(".launcher")!;
@@ -592,6 +725,8 @@ function mountCoachUi(): CoachElements {
   launcher.addEventListener("click", () => {
     panel.hidden = false;
     launcher.hidden = true;
+    unreadCount = 0;
+    updateControls();
     question.focus();
   });
   close.addEventListener("click", () => {
@@ -603,14 +738,14 @@ function mountCoachUi(): CoachElements {
     mode.addEventListener("click", () => {
       selectedMode = mode.dataset.mode as CoachMode;
       for (const candidate of modes) {
-        candidate.setAttribute("aria-selected", String(candidate === mode));
+        candidate.setAttribute("aria-pressed", String(candidate === mode));
       }
       question.placeholder =
         selectedMode === "rules"
-          ? "Ask a rules question"
+          ? "询问规则…"
           : selectedMode === "explain"
-            ? "Ask about the current state"
-            : "Ask for a beginner reminder";
+            ? "询问当前局面…"
+            : "需要注意什么…";
     });
   }
   ask.addEventListener("click", () => void askCoach());
@@ -622,6 +757,8 @@ function mountCoachUi(): CoachElements {
   });
 
   const elements = {
+    shadow,
+    launcher,
     host,
     panel,
     status,
@@ -634,116 +771,234 @@ function mountCoachUi(): CoachElements {
     modes,
   };
   ui = elements;
+  bindCompanionControls();
   renderConversation();
   return elements;
 }
 
 async function askCoach(): Promise<void> {
-  if (!ui || !identity) return;
+  if (!ui) return;
+  refreshIdentity();
+  if (!identity || restoring || (activeRequest && !pendingNarration)) return;
   const question = ui.question.value.trim();
   if (!question) return;
-  ui.ask.disabled = true;
-  ui.question.disabled = true;
-  ui.question.value = "";
+  interruptCoach();
+  voice.stopListening();
+  await requestCoach(question);
+}
+
+async function requestCoach(
+  question: string,
+  narration?: CoachNarration,
+): Promise<void> {
+  if (!ui || !identity) return;
+  const requestIdentity = identity;
+  const revision = conversationRevision;
+  const controller = new AbortController();
+  activeRequest = controller;
+  pendingNarration = narration;
+  if (narration?.kind === "introduction") {
+    ui.panel.hidden = false;
+    ui.launcher.hidden = true;
+  }
+  if (!narration) ui.question.value = "";
   pendingQuestion = question;
+  updateControls();
   setCoachError();
   renderConversation();
   try {
     const response = await localJson<CoachAskResponse>("/api/coach/ask", {
       method: "POST",
+      signal: controller.signal,
       body: {
-        mode: selectedMode,
-        identity,
+        mode: narration ? "explain" : selectedMode,
+        identity: { ...requestIdentity, locale: preferences.language },
         question,
-        ...(conversation ? { conversationId: conversation.id } : {}),
+        ...(narration ? { narration } : {}),
+        ...(conversation &&
+        identityScope(conversation.identity) === identityScope(requestIdentity)
+          ? { conversationId: conversation.id }
+          : {}),
       },
     });
+    if (revision !== conversationRevision) return;
     conversation = response.conversation;
-    writeConversationId(identity, conversation.id);
+    writeConversationId(requestIdentity, conversation.id);
+    if (narration) autoCoach.finish(narration, Date.now());
+    if (
+      ui.panel.hidden ||
+      currentView !== "conversation" ||
+      document.visibilityState === "hidden"
+    )
+      unreadCount += 1;
+    const answer = conversation.messages
+      .filter((message) => message.role === "assistant")
+      .at(-1);
+    if (
+      answer &&
+      preferences.readAloud &&
+      !ui.question.value.trim() &&
+      document.visibilityState !== "hidden" &&
+      answer.id !== lastSpokenMessage
+    ) {
+      lastSpokenMessage = answer.id;
+      voice.speak(answer.content);
+    }
   } catch (error) {
-    ui.question.value = question;
+    if (revision !== conversationRevision) return;
+    if (narration) autoCoach.retry(narration, Date.now(), true);
+    else if (!ui.question.value) ui.question.value = question;
     setCoachError(
       error instanceof Error ? error.message : "Coach request failed.",
     );
   } finally {
-    pendingQuestion = undefined;
-    ui.ask.disabled = false;
-    ui.question.disabled = false;
-    renderConversation();
-    ui.question.focus();
+    if (revision === conversationRevision) {
+      pendingQuestion = undefined;
+      pendingNarration = undefined;
+      activeRequest = undefined;
+      if (!narration) inputHoldUntil = Date.now() + 8_000;
+      updateControls();
+      renderConversation();
+      if (!narration) ui.question.focus();
+    }
   }
 }
 
 function startNewConversation(): void {
   if (identity) clearConversationId(identity);
+  resetConversationView();
+  if (identity) {
+    autoCoach.reset(identityScope(identity));
+    if (automaticContext) autoCoach.observe(automaticContext, Date.now());
+  }
+  ui?.question.focus();
+}
+
+function resetConversationView(): void {
+  // Invalidate pending restores and answers when the active conversation changes.
+  conversationRevision += 1;
+  activeRequest?.abort();
+  activeRequest = undefined;
+  pendingNarration = undefined;
+  restoring = false;
+  restoreRetry = undefined;
+  voice.stopSpeaking();
+  voice.stopListening();
+  unreadCount = 0;
   conversation = undefined;
   pendingQuestion = undefined;
+  if (ui) {
+    ui.ask.disabled = false;
+    ui.question.disabled = false;
+  }
   setCoachError();
   renderConversation();
-  ui?.question.focus();
 }
 
 async function restoreConversation(nextIdentity: GameIdentity): Promise<void> {
   const scope = identityScope(nextIdentity);
-  conversation = undefined;
-  pendingQuestion = undefined;
-  setCoachError();
-  renderConversation();
+  resetConversationView();
+  const revision = conversationRevision;
   const id = readConversationId(nextIdentity);
   if (!id) return;
+  restoring = true;
+  updateControls();
   try {
     const restored = await localJson<CoachConversation>(
       `/api/coach/conversations/${encodeURIComponent(id)}`,
     );
-    if (!identity || identityScope(identity) !== scope) return;
+    if (revision !== conversationRevision) return;
+    if (identityScope(restored.identity) !== scope) {
+      clearConversationId(nextIdentity);
+      return;
+    }
     conversation = restored;
+    autoCoach.restoreIntroduction(
+      restored.messages.some(
+        (message) => message.narration?.kind === "introduction",
+      ),
+    );
     renderConversation();
   } catch (error) {
+    if (revision !== conversationRevision) return;
     if (error instanceof Error && error.message === "Conversation not found.")
       clearConversationId(nextIdentity);
+    else {
+      restoreRetry = nextIdentity;
+      setCoachError("本局对话暂时无法恢复，正在重试。也可以手动新建对话。");
+    }
+  } finally {
+    if (revision === conversationRevision) {
+      restoring = Boolean(restoreRetry);
+      updateControls();
+    }
   }
 }
 
 function renderConversation(): void {
   if (!ui) return;
+  const nearBottom =
+    ui.thread.scrollHeight - ui.thread.scrollTop - ui.thread.clientHeight < 80;
+  const oldScroll = ui.thread.scrollTop;
   ui.thread.replaceChildren();
   for (const message of conversation?.messages ?? []) {
+    if (message.narration && message.role === "user") continue;
     ui.thread.append(createMessageElement(message));
   }
   if (pendingQuestion) {
-    ui.thread.append(
-      createMessageElement({
-        id: "pending-user",
-        role: "user",
-        content: pendingQuestion,
-        mode: selectedMode,
-        createdAt: Date.now(),
-      }),
-      createPendingMessage(),
-    );
+    if (!pendingNarration)
+      ui.thread.append(
+        createMessageElement({
+          id: "pending-user",
+          role: "user",
+          content: pendingQuestion,
+          mode: selectedMode,
+          createdAt: Date.now(),
+        }),
+      );
+    ui.thread.append(createPendingMessage());
   }
   if (!ui.thread.childElementCount) {
     const empty = document.createElement("div");
     empty.className = "empty";
     const title = document.createElement("strong");
-    title.textContent = "No conversation yet";
+    title.textContent = "本局还没有讲解";
     const detail = document.createElement("span");
-    detail.textContent = "Ask about a rule or the visible game state.";
+    detail.textContent = "";
     empty.append(title, detail);
     ui.thread.append(empty);
   }
   requestAnimationFrame(() => {
-    if (ui) ui.thread.scrollTop = ui.thread.scrollHeight;
+    if (!ui) return;
+    ui.thread.scrollTop = nearBottom ? ui.thread.scrollHeight : oldScroll;
+    const more = ui.shadow.querySelector<HTMLButtonElement>(".new-messages");
+    if (more) more.hidden = nearBottom || !conversation?.messages.length;
   });
 }
 
 function createMessageElement(message: CoachConversationMessage): HTMLElement {
   const article = document.createElement("article");
-  article.className = `message ${message.role}`;
+  article.className = `message ${message.role}${message.narration ? " narration" : ""}`;
   const meta = document.createElement("div");
   meta.className = "message-meta";
-  meta.textContent = message.role === "assistant" ? "Coach" : "You";
-  if (message.mode) meta.textContent += ` · ${message.mode}`;
+  meta.textContent =
+    message.role === "assistant"
+      ? message.narration?.kind === "introduction"
+        ? "教练 · 开局介绍"
+        : message.narration
+          ? "教练 · 行动讲解"
+          : "教练"
+      : "你";
+  if (message.role === "assistant") {
+    const speak = document.createElement("button");
+    speak.className = "icon";
+    speak.type = "button";
+    speak.title = "本地朗读这条回复";
+    speak.setAttribute("aria-label", speak.title);
+    setIcon(speak, "voice");
+    speak.addEventListener("click", () => voice.speak(message.content));
+    meta.append(speak);
+  }
   const content = document.createElement("div");
   content.className = "message-content";
   content.textContent = message.content;
@@ -752,16 +1007,20 @@ function createMessageElement(message: CoachConversationMessage): HTMLElement {
     const citations = document.createElement("div");
     citations.className = "citations";
     for (const citation of message.citations) {
-      const item = citation.sourceUrl
-        ? document.createElement("a")
-        : document.createElement("span");
-      item.textContent = citation.title;
-      if (item instanceof HTMLAnchorElement && citation.sourceUrl) {
-        item.href = citation.sourceUrl;
-        item.target = "_blank";
-        item.rel = "noreferrer";
-      }
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "citation";
+      item.textContent = `${citation.label ? `[${citation.label}] ` : ""}${citation.title}`;
+      item.title = "查看引用原文";
+      item.addEventListener("click", () => {
+        focusedChunk = citation.chunkId;
+        showView("rules");
+      });
       citations.append(item);
+      if (citation.sourceUrl) {
+        const link = sourceLink(citation.sourceUrl, "来源");
+        if (link) citations.append(link);
+      }
     }
     article.append(citations);
   }
@@ -773,7 +1032,9 @@ function createPendingMessage(): HTMLElement {
   article.className = "message assistant pending";
   const meta = document.createElement("div");
   meta.className = "message-meta";
-  meta.textContent = "Coach";
+  meta.textContent = pendingNarration
+    ? "教练 · 正在整理讲解"
+    : "教练 · 正在回答";
   const dots = document.createElement("div");
   dots.className = "typing";
   dots.append(
@@ -791,42 +1052,612 @@ function setCoachError(message?: string): void {
   ui.error.textContent = message ?? "";
 }
 
+function element<T extends HTMLElement>(selector: string): T {
+  return ui!.shadow.querySelector<T>(selector)!;
+}
+
+function bindCompanionControls(): void {
+  if (!ui) return;
+  element<HTMLInputElement>(".auto-toggle").checked = preferences.auto;
+  element<HTMLInputElement>(".auto-toggle").addEventListener(
+    "change",
+    (event) => {
+      preferences.auto = (event.target as HTMLInputElement).checked;
+      savePreferences(preferences);
+      if (!preferences.auto) interruptCoach();
+      updateControls();
+    },
+  );
+  element(".stop").addEventListener("click", () => {
+    preferences.auto = false;
+    savePreferences(preferences);
+    element<HTMLInputElement>(".auto-toggle").checked = false;
+    interruptCoach();
+    voice.stopListening();
+  });
+  ui.question.addEventListener("input", () => {
+    if (pendingNarration || voice.speaking) interruptCoach();
+    inputHoldUntil = Date.now() + 8_000;
+    updateControls();
+  });
+  element(".microphone").addEventListener("click", () => {
+    if (voice.listening) {
+      voice.stopListening();
+      return;
+    }
+    interruptCoach();
+    voiceDraft = ui!.question.value;
+    inputHoldUntil = Date.now() + 8_000;
+    void voice.listen();
+  });
+  for (const tab of ui.shadow.querySelectorAll<HTMLButtonElement>(
+    "[data-view]",
+  ))
+    tab.addEventListener("click", () => showView(tab.dataset.view!));
+  for (const button of ui.shadow.querySelectorAll<HTMLButtonElement>(
+    "[data-question]",
+  ))
+    button.addEventListener("click", () => {
+      if (activeRequest && !pendingNarration) interruptCoach();
+      ui!.question.value = button.dataset.question!;
+      void askCoach();
+    });
+  element(".new-messages").addEventListener("click", () => {
+    ui!.thread.scrollTop = ui!.thread.scrollHeight;
+    element(".new-messages").hidden = true;
+  });
+  ui.thread.addEventListener("scroll", () => {
+    if (
+      ui!.thread.scrollHeight - ui!.thread.scrollTop - ui!.thread.clientHeight <
+      80
+    )
+      element(".new-messages").hidden = true;
+  });
+  element(".export").addEventListener("click", exportConversation);
+  element(".discover").addEventListener("click", () => void discoverRules());
+  element(".rule-search").addEventListener("submit", (event) => {
+    event.preventDefault();
+    focusedChunk = undefined;
+    void loadRuleChunks();
+  });
+  element(".rule-source-filter").addEventListener("change", () => {
+    focusedChunk = undefined;
+    void loadRuleChunks();
+  });
+  element(".more-rules").addEventListener(
+    "click",
+    () => void loadRuleChunks(true),
+  );
+
+  const preferenceControls = [
+    [".detail", "detail"],
+    [".interval", "interval"],
+    [".language", "language"],
+    [".voice-choice", "voice"],
+    [".voice-rate", "rate"],
+  ] as const;
+  for (const [selector, key] of preferenceControls) {
+    const control = element<HTMLInputElement>(selector);
+    control.value = String(preferences[key]);
+    control.addEventListener("change", () => {
+      Object.assign(preferences, {
+        [key]:
+          key === "interval" || key === "rate"
+            ? Number(control.value)
+            : control.value,
+      });
+      savePreferences(preferences);
+      voice.stopSpeaking();
+      if (key === "language") {
+        voice.stopListening();
+        refreshVoices();
+      }
+      element(".rate-value").textContent = `${preferences.rate.toFixed(1)}×`;
+    });
+  }
+  for (const [selector, key] of [
+    [".read-aloud", "readAloud"],
+    [".online-recognition", "onlineRecognition"],
+  ] as const) {
+    const control = element<HTMLInputElement>(selector);
+    control.checked = preferences[key];
+    control.addEventListener("change", () => {
+      preferences[key] = control.checked;
+      savePreferences(preferences);
+      if (key === "readAloud" && !control.checked) voice.stopSpeaking();
+      if (key === "onlineRecognition") voice.stopListening();
+    });
+  }
+  element(".rate-value").textContent = `${preferences.rate.toFixed(1)}×`;
+  element(".test-voice").addEventListener("click", () =>
+    voice.speak(
+      preferences.language.startsWith("zh")
+        ? "你好，我们慢慢来。先看看这一回合可以做什么。"
+        : preferences.language === "ja-JP"
+          ? "こんにちは。今の手番を一緒に確認しましょう。"
+          : "Hello. Let's look at what happens during this turn.",
+    ),
+  );
+  element(".install-language").addEventListener("click", async () => {
+    element<HTMLButtonElement>(".install-language").disabled = true;
+    await voice.installLanguage();
+    element<HTMLButtonElement>(".install-language").disabled =
+      !voice.recognitionType?.install;
+  });
+  voice.synthesis?.addEventListener("voiceschanged", refreshVoices);
+  refreshVoices();
+  updateControls();
+}
+
+function refreshVoices(): void {
+  if (!ui) return;
+  const select = element<HTMLSelectElement>(".voice-choice");
+  select.replaceChildren();
+  const automatic = document.createElement("option");
+  automatic.value = "";
+  automatic.textContent = "匹配教练语言";
+  select.append(automatic);
+  for (const voiceOption of voice.localVoices()) {
+    const option = document.createElement("option");
+    option.value = voiceOption.voiceURI;
+    option.textContent = `${voiceOption.name} · ${voiceOption.lang}`;
+    select.append(option);
+  }
+  select.value = preferences.voice;
+  element<HTMLButtonElement>(".test-voice").disabled = !voice.synthesis;
+  element<HTMLInputElement>(".read-aloud").disabled = !voice.synthesis;
+  element<HTMLButtonElement>(".microphone").disabled = !voice.recognitionType;
+  element<HTMLButtonElement>(".install-language").disabled =
+    !voice.recognitionType?.install;
+  element(".voice-capability").textContent = voice.recognitionType
+    ? "语音识别结果待发送"
+    : "此浏览器不支持语音识别";
+}
+
+function showView(view: string): void {
+  if (!ui) return;
+  currentView = view;
+  for (const name of ["conversation", "rules", "settings"])
+    element(`.${name}-view`).hidden = view !== name;
+  for (const tab of ui.shadow.querySelectorAll<HTMLButtonElement>(
+    "[data-view]",
+  ))
+    tab.setAttribute("aria-pressed", String(tab.dataset.view === view));
+  if (view === "rules") void loadRules();
+  if (view === "conversation") unreadCount = 0;
+  updateControls();
+}
+
+function interruptCoach(): void {
+  if (activeRequest) {
+    if (pendingNarration) autoCoach.retry(pendingNarration, Date.now());
+    conversationRevision += 1;
+    activeRequest.abort();
+    activeRequest = undefined;
+    pendingQuestion = undefined;
+    pendingNarration = undefined;
+    renderConversation();
+  }
+  inputHoldUntil = Date.now() + 8_000;
+  voice.stopSpeaking();
+  updateControls();
+}
+
+function observeForCoach(context: GenericGameContext): void {
+  if (!identity || identityScope(identity) !== identityScope(context.identity))
+    return;
+  const previousTime = automaticContext?.recentEvents.at(-1)?.timestamp ?? 0;
+  if ((context.recentEvents.at(-1)?.timestamp ?? 0) < previousTime) return;
+  automaticContext = context;
+  autoCoach.observe(context, Date.now());
+}
+
+let autoStarting = false;
+async function tickAutoCoach(): Promise<void> {
+  updateControls();
+  if (
+    !ui ||
+    !identity?.tableId ||
+    !preferences.auto ||
+    !connected ||
+    !providerReady ||
+    restoring ||
+    activeRequest ||
+    autoStarting ||
+    voice.listening ||
+    voice.speaking ||
+    ui.question.value.trim() ||
+    document.visibilityState === "hidden" ||
+    Date.now() < inputHoldUntil
+  )
+    return;
+  const narration = autoCoach.take(
+    Date.now(),
+    preferences.interval,
+    preferences.detail,
+  );
+  if (!narration) return;
+  autoStarting = true;
+  const scope = identityScope(identity);
+  const revision = conversationRevision;
+  const run = async () => {
+    if (
+      !identity ||
+      identityScope(identity) !== scope ||
+      revision !== conversationRevision ||
+      !preferences.auto
+    )
+      return;
+    if (
+      activeRequest ||
+      restoring ||
+      voice.listening ||
+      ui?.question.value.trim() ||
+      document.visibilityState === "hidden"
+    ) {
+      autoCoach.retry(narration, Date.now());
+      return;
+    }
+    const question =
+      narration.kind === "introduction"
+        ? "请为本局做开场介绍，并讲解当前可选操作。"
+        : "请讲解刚才的行动和当前需要理解的规则。";
+    await requestCoach(question, narration);
+  };
+  try {
+    if (navigator.locks) {
+      await navigator.locks.request(
+        `bga-ai-coach:${scope}`,
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock) {
+            autoCoach.retry(narration, Date.now());
+            return;
+          }
+          const snapshot = JSON.stringify([
+            teachingSignature(automaticContext?.visiblePage ?? {}),
+            automaticContext?.visiblePage.logs?.at(-1),
+          ]);
+          const digest = await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(snapshot),
+          );
+          const signature = Array.from(new Uint8Array(digest), (byte) =>
+            byte.toString(16).padStart(2, "0"),
+          ).join("");
+          const key = `bga-ai-coach:auto-cursor:${scope}`;
+          try {
+            if (localStorage.getItem(key) === signature) {
+              autoCoach.finish(narration, Date.now());
+              return;
+            }
+          } catch {
+            /* Locks still serialize tabs if storage is unavailable. */
+          }
+          const previousConversation = conversation;
+          await run();
+          if (
+            conversation !== previousConversation &&
+            conversation?.messages.at(-1)?.narration &&
+            revision === conversationRevision
+          ) {
+            try {
+              localStorage.setItem(key, signature);
+            } catch {
+              /* Continue without cross-tab deduplication. */
+            }
+          }
+        },
+      );
+    } else await run();
+  } finally {
+    autoStarting = false;
+  }
+}
+
+function updateControls(): void {
+  if (!ui) return;
+  ui.ask.disabled = restoring || Boolean(activeRequest && !pendingNarration);
+  ui.question.disabled = false;
+  ui.question.readOnly = voice.listening;
+  const status = ui.shadow.querySelector<HTMLElement>(".auto-status");
+  if (status)
+    status.textContent = !preferences.auto
+      ? "已暂停"
+      : !identity?.tableId
+        ? "等待进入对局"
+        : !connected
+          ? "等待本地服务"
+          : !providerReady
+            ? "请先配置模型"
+            : restoring
+              ? "恢复本局对话"
+              : voice.listening
+                ? "正在聆听"
+                : activeRequest
+                  ? pendingNarration
+                    ? "正在讲解"
+                    : "优先回答你的问题"
+                  : voice.speaking
+                    ? "正在朗读"
+                    : ui.question.value.trim()
+                      ? "等待你的问题"
+                      : document.visibilityState === "hidden"
+                        ? "后台暂停"
+                        : autoCoach.pendingCount
+                          ? "正在汇总行动"
+                          : "关注本局中";
+  const stop = ui.shadow.querySelector<HTMLButtonElement>(".stop");
+  if (stop)
+    stop.disabled =
+      !activeRequest &&
+      !voice.speaking &&
+      !voice.listening &&
+      !preferences.auto;
+  ui.shadow
+    .querySelector(".microphone")
+    ?.setAttribute("aria-pressed", String(voice.listening));
+  const unread = ui.shadow.querySelector<HTMLElement>(".unread");
+  if (unread) {
+    unread.hidden = unreadCount === 0;
+    unread.textContent = String(Math.min(99, unreadCount));
+  }
+}
+
+function sourceLink(url: string, title: string): HTMLAnchorElement | undefined {
+  try {
+    const parsed = new URL(url);
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password
+    )
+      return;
+    const link = document.createElement("a");
+    link.href = parsed.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = title;
+    link.className = "source-link";
+    return link;
+  } catch {
+    return;
+  }
+}
+
+async function loadRules(): Promise<void> {
+  if (!ui || !identity) return;
+  const slug = identity.gameSlug;
+  const revision = ++rulesRevision;
+  if (rulesScope !== slug) {
+    element(".rule-sources").replaceChildren();
+    element(".rule-chunks").replaceChildren();
+    element<HTMLInputElement>(".rule-query").value = "";
+  }
+  rulesScope = slug;
+  element(".rules-status").textContent = "正在读取规则库…";
+  try {
+    const result = await localJson<{
+      sources: RulesSource[];
+      sourceCount: number;
+      chunkCount: number;
+    }>(`/api/games/${slug}/rules`);
+    if (revision !== rulesRevision) return;
+    element(".rules-status").textContent = result.chunkCount
+      ? `${result.sourceCount} 个来源 · ${result.chunkCount} 个规则段落`
+      : "暂无已索引规则";
+    const sources = element(".rule-sources");
+    sources.replaceChildren();
+    const filter = element<HTMLSelectElement>(".rule-source-filter");
+    const selection = filter.value;
+    filter.replaceChildren();
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = "全部来源";
+    filter.append(all);
+    for (const source of result.sources) {
+      const row = document.createElement("div");
+      row.className = "rule-source";
+      const title = document.createElement("strong");
+      title.className = "source-title";
+      title.textContent = source.title ?? source.id;
+      const sourceTypes: Record<RulesSource["type"], string> = {
+        manual: "手动导入",
+        "official-pdf": "PDF 规则",
+        "official-html": "网页规则",
+        "bga-gamehelp": "BGA 帮助",
+        "bga-wiki": "BGA 维基",
+      };
+      const meta = document.createElement("div");
+      meta.className = "source-meta";
+      meta.textContent = `${sourceTypes[source.type]} · ${source.language ?? "语言未标注"}`;
+      row.append(title, meta);
+      if (source.url) {
+        const link = sourceLink(source.url, "打开来源原文 ↗");
+        if (link) row.append(link);
+      }
+      sources.append(row);
+      const option = document.createElement("option");
+      option.value = source.id;
+      option.textContent = source.title ?? source.id;
+      filter.append(option);
+    }
+    filter.value = result.sources.some((source) => source.id === selection)
+      ? selection
+      : "";
+    await loadRuleChunks();
+  } catch (error) {
+    if (revision === rulesRevision)
+      element(".rules-status").textContent =
+        error instanceof Error ? error.message : "规则读取失败";
+  }
+}
+
+let chunkRevision = 0;
+async function loadRuleChunks(append = false): Promise<void> {
+  if (!identity || !ui) return;
+  const slug = identity.gameSlug;
+  const revision = ++chunkRevision;
+  const libraryRevision = rulesRevision;
+  if (!append) ruleOffset = 0;
+  const query = new URLSearchParams({
+    offset: String(ruleOffset),
+    limit: "40",
+  });
+  const sourceId = element<HTMLSelectElement>(".rule-source-filter").value;
+  const q = element<HTMLInputElement>(".rule-query").value.trim();
+  if (focusedChunk) query.set("chunkId", focusedChunk);
+  else {
+    if (sourceId) query.set("sourceId", sourceId);
+    if (q) query.set("q", q);
+  }
+  element<HTMLButtonElement>(".more-rules").disabled = true;
+  try {
+    const result = await localJson<{ chunks: RuleChunk[]; total: number }>(
+      `/api/games/${slug}/rules/chunks?${query}`,
+    );
+    if (revision !== chunkRevision || libraryRevision !== rulesRevision) return;
+    const container = element(".rule-chunks");
+    if (!append) container.replaceChildren();
+    if (!result.total)
+      container.textContent = focusedChunk
+        ? "该引用段落已更新，请搜索最新规则或打开来源原文。"
+        : "没有匹配的规则段落";
+    for (const chunk of result.chunks) {
+      const details = document.createElement("details");
+      details.className = "rule-chunk";
+      details.open = Boolean(focusedChunk) || Boolean(q);
+      const title = document.createElement("summary");
+      title.textContent = [
+        ...new Set([...chunk.headingPath, chunk.title]),
+      ].join(" › ");
+      const text = document.createElement("div");
+      text.className = "rule-text";
+      text.textContent = chunk.text;
+      details.append(title, text);
+      if (chunk.sourceUrl) {
+        const link = sourceLink(chunk.sourceUrl, "打开来源原文 ↗");
+        if (link) details.append(link);
+      }
+      container.append(details);
+    }
+    ruleOffset += result.chunks.length;
+    element(".more-rules").hidden = ruleOffset >= result.total;
+  } catch (error) {
+    if (revision === chunkRevision && libraryRevision === rulesRevision)
+      setCoachError(
+        error instanceof Error ? error.message : "规则原文读取失败",
+      );
+  } finally {
+    if (revision === chunkRevision)
+      element<HTMLButtonElement>(".more-rules").disabled = false;
+  }
+}
+
+async function discoverRules(): Promise<void> {
+  if (!identity || !ui) return;
+  const scope = identityScope(identity);
+  element<HTMLButtonElement>(".discover").disabled = true;
+  element(".rules-status").textContent = "正在查找规则来源…";
+  try {
+    await localJson("/api/rules/discover", {
+      method: "POST",
+      body: {
+        identity,
+        visiblePage: automaticContext?.visiblePage ?? lastVisible,
+      },
+    });
+    if (identity && identityScope(identity) === scope) {
+      focusedChunk = undefined;
+      await loadRules();
+    }
+  } catch (error) {
+    if (identity && identityScope(identity) === scope)
+      element(".rules-status").textContent =
+        error instanceof Error ? error.message : "规则发现失败";
+  } finally {
+    element<HTMLButtonElement>(".discover").disabled = false;
+  }
+}
+
+function exportConversation(): void {
+  if (!conversation) return;
+  const text = [
+    `# ${conversation.identity.displayName ?? conversation.identity.gameSlug}`,
+    `Table: ${conversation.identity.tableId ?? "-"}`,
+    "",
+    ...conversation.messages
+      .filter((message) => !(message.narration && message.role === "user"))
+      .map(
+        (message) =>
+          `## ${message.role === "assistant" ? "Coach" : "You"}${message.narration ? ` (${message.narration.kind})` : ""}\n\n${message.content}\n\n${message.citations?.map((citation) => `${citation.label ?? "Rule"}: ${citation.title}${citation.sourceUrl ? ` (${citation.sourceUrl})` : ""}`).join("\n") ?? ""}`,
+      ),
+  ].join("\n\n");
+  const url = URL.createObjectURL(
+    new Blob([text], { type: "text/markdown;charset=utf-8" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `coach-${conversation.identity.gameSlug}-${conversation.identity.tableId ?? "notes"}.md`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
 function setConnection(value: boolean): void {
   connected = value;
   if (!ui) return;
   ui.host.toggleAttribute("data-connected", connected);
   ui.status.textContent = connected
     ? captureActive
-      ? "Connected · capture active"
-      : "Connected locally"
-    : "Local server offline";
+      ? "本地已连接 · 采集中"
+      : "本地已连接"
+    : "本地服务离线";
 }
 
 async function localJson<T = unknown>(
   path: string,
-  options: { method?: "GET" | "POST" | "PUT"; body?: unknown } = {},
+  options: {
+    method?: "GET" | "POST" | "PUT";
+    body?: unknown;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
   const data =
     options.body === undefined ? undefined : JSON.stringify(options.body);
   if (typeof GM !== "undefined" && GM?.xmlHttpRequest) {
     return await new Promise<T>((resolve, reject) => {
-      GM.xmlHttpRequest({
+      options.signal?.throwIfAborted();
+      const cleanup = () =>
+        options.signal?.removeEventListener("abort", aborted);
+      const aborted = () => {
+        handle?.abort();
+        cleanup();
+        reject(new DOMException("Cancelled", "AbortError"));
+      };
+      const handle = GM.xmlHttpRequest({
         method,
         url: `${API_BASE}${path}`,
         headers: { "content-type": "application/json" },
         ...(data ? { data } : {}),
-        timeout: 130_000,
+        timeout: 180_000,
         onload(response) {
+          cleanup();
           const body = parseJson(response.responseText);
           if (response.status >= 200 && response.status < 300)
             resolve(body as T);
           else reject(new Error(errorFromBody(body, response.status)));
         },
-        onerror: () =>
-          reject(new Error("Cannot reach the local Coach server.")),
-        ontimeout: () => reject(new Error("Local Coach server timed out.")),
+        onerror: () => {
+          cleanup();
+          reject(new Error("Cannot reach the local Coach server."));
+        },
+        ontimeout: () => {
+          cleanup();
+          reject(new Error("Local Coach server timed out."));
+        },
       });
+      options.signal?.addEventListener("abort", aborted, { once: true });
     });
   }
 
@@ -834,6 +1665,9 @@ async function localJson<T = unknown>(
     method,
     headers: { "content-type": "application/json" },
     ...(data ? { body: data } : {}),
+    signal: options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(180_000)])
+      : AbortSignal.timeout(180_000),
   });
   const body = parseJson(await response.text());
   if (!response.ok) throw new Error(errorFromBody(body, response.status));
@@ -1136,6 +1970,7 @@ function clearConversationId(value: GameIdentity): void {
 
 function visibleSignature(value: VisiblePageSnapshot): string {
   return JSON.stringify({
+    logs: value.logs,
     text: value.text,
     actions: value.actions,
     fields: value.fields,
@@ -1176,57 +2011,3 @@ function domReady(): Promise<void> {
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 }
-
-const coachStyles = `
-  :host { all: initial; color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }
-  *, *::before, *::after { box-sizing: border-box; letter-spacing: 0; }
-  button, textarea { font: inherit; letter-spacing: 0; }
-  .launcher { position: fixed; z-index: 2147483645; right: 18px; bottom: 20px; width: 44px; height: 44px; border: 1px solid #123e32; border-radius: 50%; background: #174f3f; color: white; font-size: 22px; font-weight: 700; cursor: pointer; box-shadow: 0 8px 24px rgba(15, 32, 27, .2); transition: background-color .14s ease, transform .14s ease; }
-  .launcher:hover { background: #0f3e31; transform: translateY(-1px); }
-  .panel { position: fixed; z-index: 2147483645; right: 18px; bottom: 20px; display: grid; grid-template-rows: auto auto minmax(240px, 1fr) auto; width: min(390px, calc(100vw - 24px)); height: min(680px, calc(100vh - 32px)); overflow: hidden; border: 1px solid #c8d1cc; border-radius: 8px; background: #f8faf8; color: #17221e; box-shadow: 0 18px 50px rgba(15, 32, 27, .22); animation: coach-in .16s ease-out; }
-  .panel[hidden], .launcher[hidden] { display: none; }
-  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-height: 62px; padding: 13px 14px 11px; border-bottom: 1px solid #dce2de; background: #fbfcfb; }
-  header strong { display: block; font-size: 15px; line-height: 1.3; }
-  .game { display: block; max-width: 260px; margin-top: 3px; color: #68736e; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .header-actions { display: flex; align-items: center; gap: 2px; }
-  .icon { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 5px; background: transparent; color: #4b5752; font-size: 21px; line-height: 1; cursor: pointer; }
-  .icon:hover { background: #edf1ee; color: #183e33; }
-  .connection { display: flex; align-items: center; gap: 7px; min-height: 33px; margin: 0; border-bottom: 1px solid #e2e6e3; padding: 0 14px; color: #8b4436; font-size: 10px; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: #b35645; }
-  :host([data-connected]) .connection { color: #32644d; }
-  :host([data-connected]) .dot { background: #3f8a64; }
-  .thread { min-height: 0; overflow-y: auto; padding: 15px 12px 18px; scroll-behavior: smooth; }
-  .empty { display: grid; place-content: center; min-height: 270px; color: #78837d; text-align: center; }
-  .empty strong, .empty span { display: block; }
-  .empty strong { color: #46534d; font-size: 12px; }
-  .empty span { margin-top: 4px; font-size: 10px; }
-  .message { width: 88%; margin: 0 0 17px; animation: message-in .14s ease-out both; }
-  .message.user { width: 76%; margin-left: auto; border: 1px solid #cbded4; border-radius: 6px; background: #edf5f0; padding: 9px 11px; }
-  .message.assistant { border-left: 2px solid #91b5a3; padding-left: 11px; }
-  .message-meta { margin-bottom: 5px; color: #748079; font-size: 9px; font-weight: 700; text-transform: uppercase; }
-  .message-content { color: #2f3d36; font-size: 12px; line-height: 1.58; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .citations { display: flex; flex-wrap: wrap; gap: 5px 10px; margin-top: 9px; border-top: 1px solid #dce2de; padding-top: 7px; font-size: 9px; }
-  .citations a, .citations span { color: #28644e; }
-  .composer { border-top: 1px solid #dce2de; background: #fbfcfb; padding: 10px 12px 12px; }
-  .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 220px; border: 1px solid #cbd4cf; border-radius: 6px; overflow: hidden; }
-  .modes button { min-width: 0; height: 28px; border: 0; border-right: 1px solid #cbd4cf; background: #fff; color: #48534e; font-size: 10px; cursor: pointer; }
-  .modes button:last-child { border-right: 0; }
-  .modes button[aria-selected="true"] { background: #e2eee7; color: #123e32; font-weight: 650; }
-  .compose-row { display: grid; grid-template-columns: minmax(0, 1fr) 40px; align-items: end; gap: 7px; margin-top: 8px; }
-  textarea { width: 100%; min-height: 52px; max-height: 140px; resize: vertical; border: 1px solid #bfc9c3; border-radius: 6px; background: white; color: #17221e; padding: 9px 10px; outline: none; line-height: 1.4; }
-  textarea:focus { border-color: #3f7f68; box-shadow: 0 0 0 2px rgba(63, 127, 104, .14); }
-  .ask { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid #174f3f; border-radius: 6px; background: #174f3f; color: white; font-size: 19px; font-weight: 650; cursor: pointer; }
-  .ask:hover { background: #0f3e31; }
-  .ask:disabled { opacity: .55; cursor: wait; }
-  .error { margin-top: 8px; border-left: 2px solid #a23e35; background: #f4dfdd; color: #76342e; padding: 7px 9px; font-size: 10px; line-height: 1.4; }
-  .error[hidden] { display: none; }
-  .typing { display: flex; align-items: center; gap: 4px; height: 18px; }
-  .typing span { width: 5px; height: 5px; border-radius: 50%; background: #6f8f80; animation: typing 1s ease-in-out infinite; }
-  .typing span:nth-child(2) { animation-delay: .12s; }
-  .typing span:nth-child(3) { animation-delay: .24s; }
-  @keyframes coach-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-  @keyframes message-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
-  @keyframes typing { 0%, 100% { opacity: .35; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } .launcher:hover { transform: none; } }
-  @media (max-width: 480px) { .panel { right: 12px; bottom: 12px; width: calc(100vw - 24px); height: min(640px, calc(100vh - 24px)); } .launcher { right: 12px; bottom: 12px; } .message, .message.user { width: 92%; } }
-`;

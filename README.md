@@ -107,12 +107,28 @@ doing so can expose local session data and provider credentials.
 
 1. Install Tampermonkey or another compatible userscript manager.
 2. Run `pnpm build` or keep `pnpm dev` running.
-3. Open `apps/userscript/dist/bga-ai-coach.user.js` in the browser and approve installation.
+3. Open <http://127.0.0.1:43127/userscript/bga-ai-coach.user.js> in the browser and approve installation, or open `apps/userscript/dist/bga-ai-coach.user.js` directly.
 4. Open a BGA game table. A small Coach button appears at the lower-right edge.
 
 The userscript identifies the game/table/player, observes the current visible page and existing
 `fetch`/XHR results without changing them, sends events only to localhost, and renders the compact
 Coach panel. It does not contain or receive the configured LLM API key.
+
+## Automatic Companion
+
+The userscript's **自动陪玩** switch enables automatic introductions for new tables and short
+explanations of observed player/opponent actions, relevant rules, and visible options. It remembers
+the preference, combines rapid changes, and pauses for drafts, questions, microphone input, or a
+background tab. Refreshing a table restores its conversation without repeating the introduction.
+Automatic mode is off by default; when enabled it makes requests to the configured model without
+requiring a question for each action.
+
+The panel includes searchable indexed rule text, source links, citation lookup, conversation export,
+adjustable commentary frequency/detail, and optional system-local speech synthesis. Microphone input
+uses on-device recognition where supported; browser-managed online recognition requires an explicit
+setting. Transcripts remain drafts until sent.
+
+See [自动陪玩与语音](docs/companion-mode.md) for behavior, browser requirements, and verification limits.
 
 ## LLM Settings
 
