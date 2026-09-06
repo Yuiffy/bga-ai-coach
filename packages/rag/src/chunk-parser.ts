@@ -14,7 +14,7 @@ const CONTENT_TAGS = new Set([
   "blockquote",
   "table",
 ]);
-const HEADING_TAGS = new Set(["h1", "h2", "h3"]);
+const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
 const REMOVE_SELECTORS = [
   "script",
   "style",
@@ -73,7 +73,7 @@ export function parseRulesText(
   };
 
   for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
-    const heading = /^(#{1,3})\s+(.+)$/.exec(line.trim());
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line.trim());
     if (heading) {
       flush();
       const level = heading[1]?.length ?? 1;
@@ -125,7 +125,7 @@ function collectSegments($: cheerio.CheerioAPI, root?: AnyNode): Segment[] {
   const segments: Segment[] = [];
 
   $(root)
-    .find("h1,h2,h3,p,li,dt,dd,pre,blockquote,table")
+    .find("h1,h2,h3,h4,h5,h6,p,li,dt,dd,pre,blockquote,table")
     .each((_, node) => {
       if (node.type !== "tag") return;
       const element = node as Element;

@@ -47,4 +47,25 @@ describe("rule chunk parser", () => {
       "First round",
     ]);
   });
+
+  it("preserves deep ability headings and short rule text when document validation is separate", () => {
+    const chunks = parseRulesHtml(
+      source,
+      `<main><h1>Rules</h1><h2>Clans</h2><h3>Abilities</h3>
+      <h4>First clan</h4><p>Start with three workers.</p>
+      <h4>Second clan</h4><p>Workers may fish.</p></main>`,
+      { minCharacters: 1 },
+    );
+    expect(chunks.map((chunk) => chunk.title)).toEqual([
+      "First clan",
+      "Second clan",
+    ]);
+    expect(chunks[1]?.headingPath).toEqual([
+      "Rules",
+      "Clans",
+      "Abilities",
+      "Second clan",
+    ]);
+    expect(chunks[1]?.text).toBe("Workers may fish.");
+  });
 });

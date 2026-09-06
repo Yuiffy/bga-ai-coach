@@ -163,6 +163,7 @@ export async function createCoachServer(
     await capture.record(parsed.data, context, modState?.state);
 
     if (
+      parsed.data.source === "initial" ||
       rules.status(context.identity.gameSlug).status === "missing" ||
       context.visiblePage.ruleLinks?.length
     ) {

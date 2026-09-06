@@ -1,15 +1,3 @@
-const NON_GAME_PATH_SEGMENTS = new Set([
-  "table",
-  "tableview",
-  "gamepanel",
-  "blank",
-  "account",
-  "lobby",
-  "welcome",
-  "premium",
-  "replay",
-]);
-
 export function gameSlugFromUrl(
   value: string | URL | undefined,
 ): string | undefined {
@@ -29,12 +17,8 @@ export function gameSlugFromUrl(
 }
 
 export function slugFromPath(pathname: string): string | undefined {
-  const segments = pathname.split("/").filter(Boolean);
-  return segments.find(
-    (segment) =>
-      /^[a-z][a-z0-9-]{1,79}$/i.test(segment) &&
-      !NON_GAME_PATH_SEGMENTS.has(segment.toLocaleLowerCase()),
-  );
+  // Only BGA's versioned game route is evidence of a game identity.
+  return /^\/\d+\/([a-z][a-z0-9-]{1,79})\/?$/i.exec(pathname)?.[1];
 }
 
 export function normalizeGameSlug(

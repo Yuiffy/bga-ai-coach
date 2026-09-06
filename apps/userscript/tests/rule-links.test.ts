@@ -43,5 +43,17 @@ describe("visible rule links", () => {
         "https://en.doc.boardgamearena.com/Special:RecentChanges",
       ),
     ).toBe(false);
+    expect(isLikelyRuleLink("", "https://boardgamearena.com/")).toBe(false);
+    expect(
+      isLikelyRuleLink("Rules", "https://boardgamearena.com/table?table=42"),
+    ).toBe(false);
+    expect(
+      normalizeVisibleRuleUrl(
+        "https://boardgamearena.com/archive/replay/version/?table=42#rules",
+      ),
+    ).toBeUndefined();
+    expect(
+      isLikelyRuleLink("", "https://en.doc.boardgamearena.com/Gamehelpsample"),
+    ).toBe(true);
   });
 });

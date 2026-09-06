@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 
 import type {
@@ -14,15 +13,24 @@ import {
   parseRulesHtml,
   parseRulesPdf,
   parseRulesText,
+  ruleDocumentDownloadUrl,
+  type DiscoveredRuleLink,
   type RuleStore,
 } from "@bga-ai-coach/rag";
+
+import {
+  fetchPinnedRuleSource,
+  resolvePublicRuleAddresses,
+} from "./rule-network.js";
+import { fetchBgaRuleCatalog } from "./bga-rule-catalog.js";
 
 const HTML_LIMIT = 3_000_000;
 const PDF_LIMIT = 32 * 1024 * 1024;
 const MAX_CANDIDATES = 40;
-const MAX_LINK_DEPTH = 2;
+const MAX_LINK_DEPTH = 4;
 const REDIRECT_LIMIT = 5;
 const RETRY_COOLDOWN_MS = 5 * 60_000;
+const DISCOVERY_BUDGET_MS = 45_000;
 const NON_PUBLIC_IPS = createNonPublicIpBlockList();
 
 export interface DiscoveryResult {
@@ -31,6 +39,11 @@ export interface DiscoveryResult {
   source?: RulesSource;
   chunkCount: number;
   message?: string;
+  attempts?: Array<{
+    url: string;
+    status: "indexed" | "no-text" | "unavailable";
+    message?: string;
+  }>;
 }
 
 export interface RuleDiscoveryOptions {
@@ -47,12 +60,16 @@ interface DiscoveryCandidate {
   title?: string;
   language?: string;
   sourceUrl?: string;
+  kind?: DiscoveredRuleLink["kind"];
+  variantGroup?: string;
 }
 
 interface FetchedHtml {
   kind: "html";
   finalUrl: string;
   text: string;
+  catalogLinks?: DiscoveredRuleLink[];
+  catalogError?: string;
 }
 
 interface FetchedPdf {
@@ -65,16 +82,18 @@ type FetchedDocument = FetchedHtml | FetchedPdf;
 
 export class RuleDiscoveryService {
   readonly #store: RuleStore;
-  readonly #fetch: typeof fetch;
+  readonly #fetch: typeof fetch | undefined;
   readonly #resolveHostname: (hostname: string) => Promise<string[]>;
   readonly #sourcesForGame: (gameSlug: string) => readonly RulesSource[];
   readonly #inFlight = new Map<string, Promise<DiscoveryResult>>();
   readonly #attemptedAt = new Map<string, number>();
+  readonly #pendingCandidates = new Map<string, DiscoveryCandidate[]>();
 
   constructor(store: RuleStore, options: RuleDiscoveryOptions = {}) {
     this.#store = store;
-    this.#fetch = options.fetchImplementation ?? fetch;
-    this.#resolveHostname = options.resolveHostname ?? resolvePublicAddresses;
+    this.#fetch = options.fetchImplementation;
+    this.#resolveHostname =
+      options.resolveHostname ?? resolvePublicRuleAddresses;
     this.#sourcesForGame = options.sourcesForGame ?? (() => []);
   }
 
@@ -133,52 +152,149 @@ export class RuleDiscoveryService {
     visiblePage: VisiblePageSnapshot | undefined,
     force: boolean,
   ): Promise<DiscoveryResult> {
-    const completeSource = this.#store
-      .listSources(identity.gameSlug)
-      .find((source) => source.type === "official-pdf");
-    if (!force && completeSource) {
-      return {
-        gameSlug: identity.gameSlug,
-        status: "cached",
-        source: completeSource,
-        chunkCount: this.#store.status(identity.gameSlug).chunkCount,
-      };
+    // Repair navigation pages indexed by older clients without touching manual sources.
+    for (const source of this.#store.listSources(identity.gameSlug)) {
+      if (
+        source.id.startsWith("auto:") &&
+        source.type !== "manual" &&
+        source.url &&
+        !normalizeRuleUrl(source.url)
+      )
+        this.#store.removeSource(source.id);
     }
 
-    const queue = buildCandidates(
-      identity,
-      visiblePage,
-      this.#sourcesForGame(identity.gameSlug),
-    );
+    const queue = dedupeCandidates([
+      ...buildCandidates(
+        identity,
+        visiblePage,
+        this.#sourcesForGame(identity.gameSlug),
+      ),
+      ...(this.#pendingCandidates.get(identity.gameSlug) ?? []),
+    ]);
+    this.#pendingCandidates.delete(identity.gameSlug);
     const seen = new Set<string>();
     const errors: string[] = [];
     const indexedSources: RulesSource[] = [];
+    const indexedVariants = new Set<string>();
+    const variantAttempts = new Map<string, number>();
+    const deferredCandidates: DiscoveryCandidate[] = [];
+    const attempts: NonNullable<DiscoveryResult["attempts"]> = [];
+    const deadline = Date.now() + DISCOVERY_BUDGET_MS;
 
     while (queue.length && seen.size < MAX_CANDIDATES) {
+      if (Date.now() >= deadline) {
+        errors.push(
+          "Rule discovery reached its time budget; remaining sources can be retried.",
+        );
+        break;
+      }
+      queue.sort(
+        (a, b) =>
+          candidatePriority(a, identity.locale) -
+          candidatePriority(b, identity.locale),
+      );
       const candidate = queue.shift()!;
+      if (candidate.variantGroup) {
+        const groupUrls = [candidate, ...queue]
+          .filter((item) => item.variantGroup === candidate.variantGroup)
+          .map((item) => normalizeRuleUrl(item.url));
+        if (
+          !force &&
+          this.#store
+            .listSources(identity.gameSlug)
+            .some(
+              (source) =>
+                source.type === "official-pdf" &&
+                source.url &&
+                groupUrls.includes(normalizeRuleUrl(source.url)),
+            )
+        )
+          indexedVariants.add(candidate.variantGroup);
+      }
+      if (candidate.variantGroup && indexedVariants.has(candidate.variantGroup))
+        continue;
+      if (
+        candidate.variantGroup &&
+        (variantAttempts.get(candidate.variantGroup) ?? 0) >= 5
+      ) {
+        deferredCandidates.push(candidate);
+        continue;
+      }
       const normalizedUrl = normalizeRuleUrl(candidate.url);
       if (!normalizedUrl) continue;
       candidate.url = normalizedUrl;
       const candidateKey = canonicalCandidateKey(normalizedUrl);
       if (seen.has(candidateKey)) continue;
+      const attemptKey = `${identity.gameSlug}:${candidateKey}`;
+      if (!force && !this.#canAttempt(attemptKey)) continue;
       seen.add(candidateKey);
-      if (!force && !this.#canAttempt(candidateKey)) continue;
-      this.#attemptedAt.set(candidateKey, Date.now());
+      this.#attemptedAt.set(attemptKey, Date.now());
+      if (candidate.variantGroup)
+        variantAttempts.set(
+          candidate.variantGroup,
+          (variantAttempts.get(candidate.variantGroup) ?? 0) + 1,
+        );
 
       try {
-        const document = await this.#fetchCandidate(candidate.url);
+        const document = await this.#fetchCandidate(
+          candidate.url,
+          Math.min(12_000, deadline - Date.now()),
+        );
         if (document.kind === "html" && candidate.depth < MAX_LINK_DEPTH) {
-          for (const link of extractRuleLinksFromHtml(
-            document.text,
-            document.finalUrl,
-          )) {
-            queue.push(candidateFromDiscoveredLink(link, candidate));
+          for (const link of [
+            ...(document.catalogLinks ?? []),
+            ...extractRuleLinksFromHtml(
+              document.text,
+              document.finalUrl,
+              MAX_CANDIDATES,
+              {
+                gameSlug: identity.gameSlug,
+                publisherIndex: candidate.kind === "publisher",
+              },
+            ),
+          ]) {
+            if (matchesBgaGame(link.url, identity.gameSlug))
+              queue.push(candidateFromDiscoveredLink(link, candidate));
           }
         }
 
+        if (document.kind === "html" && document.catalogError)
+          attempts.push({
+            url: document.finalUrl,
+            status: "unavailable",
+            message: document.catalogError,
+          });
+
+        if (candidate.kind) continue;
+        if (
+          document.kind === "html" &&
+          new URL(candidate.url).pathname.toLowerCase().endsWith(".pdf")
+        ) {
+          attempts.push({
+            url: candidate.url,
+            status: "no-text",
+            message:
+              "The document link returned an HTML page instead of a PDF rulebook.",
+          });
+          continue;
+        }
         const source = buildSource(identity, candidate, document.kind);
         const parsedChunks = await parseFetchedDocument(source, document);
-        if (!parsedChunks.length) continue;
+        if (!parsedChunks.length) {
+          attempts.push({
+            url: sanitizeSourceUrl(candidate.url)!,
+            status: "no-text",
+            ...(document.kind === "pdf"
+              ? {
+                  message:
+                    "PDF has no extractable rule text; it may require OCR.",
+                }
+              : {}),
+          });
+          continue;
+        }
+        if (candidate.variantGroup && document.kind === "pdf")
+          indexedVariants.add(candidate.variantGroup);
 
         const otherSourceText = new Set(
           this.#store
@@ -193,10 +309,26 @@ export class RuleDiscoveryService {
 
         this.#store.indexSource(source, novelChunks);
         indexedSources.push(source);
+        attempts.push({ url: source.url!, status: "indexed" });
       } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        errors.push(message);
+        attempts.push({
+          url: sanitizeSourceUrl(candidate.url)!,
+          status: "unavailable",
+          message,
+        });
       }
     }
+
+    if (queue.length || deferredCandidates.length)
+      this.#pendingCandidates.set(
+        identity.gameSlug,
+        dedupeCandidates([...deferredCandidates, ...queue]).slice(
+          0,
+          MAX_CANDIDATES,
+        ),
+      );
 
     const status = this.#store.status(identity.gameSlug);
     const bestSource =
@@ -206,6 +338,7 @@ export class RuleDiscoveryService {
       return {
         gameSlug: identity.gameSlug,
         status: "indexed",
+        attempts,
         ...(bestSource ? { source: bestSource } : {}),
         chunkCount: status.chunkCount,
         ...(errors.length
@@ -220,6 +353,7 @@ export class RuleDiscoveryService {
       return {
         gameSlug: identity.gameSlug,
         status: "cached",
+        attempts,
         source: this.#store.listSources(identity.gameSlug)[0],
         chunkCount: status.chunkCount,
         ...(errors.length
@@ -234,6 +368,7 @@ export class RuleDiscoveryService {
     return {
       gameSlug: identity.gameSlug,
       status: "not-found",
+      attempts,
       chunkCount: 0,
       message: errors.length
         ? "No rule source found. Candidate pages were unavailable, protected by sign-in, or did not contain verifiable rule text."
@@ -248,37 +383,64 @@ export class RuleDiscoveryService {
     );
   }
 
-  async #fetchCandidate(url: string): Promise<FetchedDocument> {
-    let current = new URL(url);
+  async #fetchCandidate(
+    url: string,
+    timeoutMs: number,
+  ): Promise<FetchedDocument> {
+    let current = new URL(ruleDocumentDownloadUrl(url));
+    const cookies = new Map<string, string>();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
+    const timeout = setTimeout(
+      () => controller.abort(),
+      Math.max(1, timeoutMs),
+    );
     try {
       for (let redirect = 0; redirect <= REDIRECT_LIMIT; redirect += 1) {
-        await this.#assertSafeUrl(current);
-        const response = await this.#fetch(current, {
+        const addresses = await this.#assertSafeUrl(current);
+        const init: RequestInit = {
           headers: {
             accept:
-              "application/pdf,text/html,application/xhtml+xml,text/plain;q=0.9",
+              "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8",
             "user-agent": "BGA-AI-Coach/0.1 rules-discovery",
+            ...(isBgaHost(current.hostname) && cookies.size
+              ? { cookie: [...cookies.values()].join("; ") }
+              : {}),
           },
           redirect: "manual",
           signal: controller.signal,
-        });
+        };
+        const response = this.#fetch
+          ? await this.#fetch(current, init)
+          : addresses
+            ? await fetchPinnedRuleSource(current, init, addresses)
+            : await fetch(current, init);
+        // These cookies belong only to this anonymous public-page request.
+        if (isBgaHost(current.hostname)) {
+          for (const cookie of response.headers.getSetCookie()) {
+            const pair = cookie.split(";")[0]!;
+            cookies.set(pair.split("=")[0]!, pair);
+          }
+        }
         if (isRedirect(response.status)) {
           const location = response.headers.get("location");
+          await response.body?.cancel();
           if (!location)
             throw new Error("Rules candidate returned an empty redirect.");
           current = new URL(location, current);
           continue;
         }
-        if (!response.ok)
+        if (!response.ok) {
+          await response.body?.cancel();
           throw new Error(`Rules candidate returned HTTP ${response.status}.`);
+        }
 
         const contentType = (
           response.headers.get("content-type") ?? ""
         ).toLocaleLowerCase();
         const likelyPdf =
           contentType.includes("application/pdf") ||
+          contentType.includes("application/octet-stream") ||
+          /\.pdf\b/i.test(response.headers.get("content-disposition") ?? "") ||
           current.pathname.toLocaleLowerCase().endsWith(".pdf");
         const bytes = await readResponseBytes(
           response,
@@ -287,20 +449,42 @@ export class RuleDiscoveryService {
         if (hasPdfMagic(bytes)) {
           return { kind: "pdf", finalUrl: current.toString(), bytes };
         }
+        const text = new TextDecoder().decode(bytes);
+        const htmlDocument = /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(text);
+        if (htmlDocument && bytes.length > HTML_LIMIT)
+          throw new Error("Rules HTML candidate exceeded the size limit.");
         if (
           !contentType.includes("html") &&
           !contentType.includes("text") &&
-          contentType
+          contentType &&
+          !htmlDocument
         ) {
           throw new Error(
             `Rules candidate returned unsupported content type ${contentType}.`,
           );
         }
-        return {
+        const document: FetchedHtml = {
           kind: "html",
           finalUrl: current.toString(),
-          text: new TextDecoder().decode(bytes),
+          text,
         };
+        if (isBgaHost(current.hostname) && current.pathname === "/gamepanel") {
+          try {
+            document.catalogLinks = await fetchBgaRuleCatalog({
+              html: text,
+              pageUrl: current,
+              cookie: [...cookies.values()].join("; "),
+              fetchImplementation: this.#fetch ?? fetch,
+              signal: controller.signal,
+            });
+          } catch (error) {
+            document.catalogError =
+              error instanceof Error
+                ? error.message
+                : "BGA rule catalogue unavailable.";
+          }
+        }
+        return document;
       }
       throw new Error("Rules candidate exceeded the redirect limit.");
     } finally {
@@ -308,7 +492,7 @@ export class RuleDiscoveryService {
     }
   }
 
-  async #assertSafeUrl(url: URL): Promise<void> {
+  async #assertSafeUrl(url: URL): Promise<string[] | undefined> {
     if (url.protocol !== "https:")
       throw new Error("Automatic rule discovery only fetches HTTPS sources.");
     if (isBgaHost(url.hostname)) return;
@@ -321,6 +505,7 @@ export class RuleDiscoveryService {
       : await this.#resolveHostname(hostname);
     if (!addresses.length || addresses.some((address) => !isPublicIp(address)))
       throw new Error("Automatic rule discovery rejected a private address.");
+    return addresses;
   }
 }
 
@@ -345,7 +530,7 @@ function buildCandidates(
   );
   const visible = (visiblePage?.ruleLinks ?? []).flatMap((link) => {
     const url = normalizeRuleUrl(link.url);
-    return url
+    return url && matchesBgaGame(url, identity.gameSlug)
       ? [
           {
             url,
@@ -376,7 +561,7 @@ function buildCandidates(
 }
 
 function candidateFromDiscoveredLink(
-  link: { title: string; url: string },
+  link: DiscoveredRuleLink,
   parent: DiscoveryCandidate,
 ): DiscoveryCandidate {
   const type = classifySourceType(link.url);
@@ -384,17 +569,10 @@ function candidateFromDiscoveredLink(
     url: link.url,
     type,
     depth: parent.depth + 1,
-    title: parent.title ?? link.title,
-    ...(parent.language ? { language: parent.language } : {}),
-    ...(parent.type === "official-pdf" && parent.id ? { id: parent.id } : {}),
-    ...(type === "official-pdf"
-      ? {
-          sourceUrl:
-            parent.type === "official-html"
-              ? parent.url
-              : (parent.sourceUrl ?? link.url),
-        }
-      : {}),
+    title: link.title,
+    ...(link.language ? { language: link.language } : {}),
+    ...(link.kind ? { kind: link.kind } : {}),
+    ...(link.variantGroup ? { variantGroup: link.variantGroup } : {}),
   };
 }
 
@@ -418,14 +596,19 @@ async function parseFetchedDocument(
   document: FetchedDocument,
 ): Promise<RuleChunk[]> {
   if (document.kind === "pdf") {
-    return parseRulesPdf(source, document.bytes, {
-      minCharacters: 80,
+    const chunks = await parseRulesPdf(source, document.bytes, {
+      minCharacters: 1,
       maxPages: 200,
     });
+    return chunks.reduce((sum, chunk) => sum + chunk.text.length, 0) >= 80
+      ? chunks
+      : [];
   }
   if (!looksLikeRules(document.text)) return [];
-  const chunks = parseRulesHtml(source, document.text, { minCharacters: 80 });
-  const combined = chunks.map((chunk) => chunk.text).join(" ");
+  const chunks = parseRulesHtml(source, document.text, { minCharacters: 1 });
+  const combined = chunks
+    .map((chunk) => [...chunk.headingPath, chunk.text].join(" "))
+    .join(" ");
   return combined.length >= 400 && hasRuleSemantics(combined) ? chunks : [];
 }
 
@@ -449,11 +632,7 @@ function buildSource(
     ...(sourceUrl ? { url: sourceUrl } : {}),
     title:
       candidate.title ?? identity.displayName ?? `${identity.gameSlug} rules`,
-    ...(candidate.language
-      ? { language: candidate.language }
-      : identity.locale
-        ? { language: identity.locale }
-        : {}),
+    ...(candidate.language ? { language: candidate.language } : {}),
   };
 }
 
@@ -476,7 +655,7 @@ function looksLikeRules(html: string): boolean {
 }
 
 function hasRuleSemantics(text: string): boolean {
-  return /\b(setup|gameplay|turn|round|phase|actions?|players?|victory|scoring|combat|cards?)\b|规则|玩法|设置|回合|阶段|得分/u.test(
+  return /\b(setup|gameplay|turn|round|phase|actions?|victory|scoring|combat)\b|规则|玩法|设置|回合|阶段|得分/u.test(
     text.toLocaleLowerCase(),
   );
 }
@@ -486,8 +665,10 @@ async function readResponseBytes(
   limit: number,
 ): Promise<Uint8Array> {
   const declaredLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > limit)
+  if (Number.isFinite(declaredLength) && declaredLength > limit) {
+    await response.body?.cancel();
     throw new Error(`Rules candidate exceeded the ${limit} byte limit.`);
+  }
   if (!response.body) return new Uint8Array(await response.arrayBuffer());
 
   const reader = response.body.getReader();
@@ -601,12 +782,6 @@ function stripIpv6Brackets(value: string): string {
     : value;
 }
 
-async function resolvePublicAddresses(hostname: string): Promise<string[]> {
-  return (await lookup(hostname, { all: true, verbatim: true })).map(
-    (entry) => entry.address,
-  );
-}
-
 function sanitizeSourceUrl(value: string): string | undefined {
   const normalized = normalizeRuleUrl(value);
   if (!normalized) return undefined;
@@ -636,4 +811,37 @@ function normalizeForComparison(value: string): string {
 
 function shortHash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 16);
+}
+
+function matchesBgaGame(url: string, gameSlug: string): boolean {
+  const parsed = new URL(url);
+  if (!isBgaHost(parsed.hostname)) return true;
+  if (parsed.pathname === "/gamepanel")
+    return parsed.searchParams.get("game") === gameSlug;
+  if (/^\/Gamehelp/i.test(parsed.pathname))
+    return parsed.pathname.toLowerCase() === `/gamehelp${gameSlug}`;
+  return true;
+}
+
+function candidatePriority(
+  candidate: DiscoveryCandidate,
+  locale?: string,
+): number {
+  const language = candidate.language?.split("-")[0];
+  const preferred = locale?.split("-")[0];
+  const languageRank = !language
+    ? 2
+    : language === preferred
+      ? 0
+      : language === "en"
+        ? 1
+        : 3;
+  const document = new URL(candidate.url).pathname
+    .toLowerCase()
+    .endsWith(".pdf");
+  return (
+    (candidate.kind ? 30 : document ? 0 : 10) +
+    languageRank * 3 +
+    candidate.depth
+  );
 }

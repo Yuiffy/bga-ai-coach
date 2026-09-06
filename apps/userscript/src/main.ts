@@ -212,13 +212,16 @@ function captureVisiblePage(): VisiblePageSnapshot {
     if (key && value) fields[key.slice(0, 160)] = value;
   }
 
+  const seenRuleUrls = new Set<string>();
   const ruleLinks = [...document.querySelectorAll<HTMLAnchorElement>("a[href]")]
     .flatMap((link) => {
       if (!isVisible(link)) return [];
-      const title = visibleLabel(link, 300) || "Rules";
+      const title = visibleLabel(link, 300);
       if (!isLikelyRuleLink(title, link.href)) return [];
       const url = normalizeVisibleRuleUrl(link.href);
-      return url ? [{ title, url }] : [];
+      if (!url || seenRuleUrls.has(url)) return [];
+      seenRuleUrls.add(url);
+      return [{ title: title || "Rules", url }];
     })
     .slice(0, 20);
   const visuals = captureVisibleVisuals(root);

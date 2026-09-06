@@ -73,6 +73,12 @@ describe("Coach full-rule conversations", () => {
     expect(providerRequests[0]?.messages[1]?.content).toContain(
       "The game ends after a player recruits nine adventurers",
     );
+    expect(providerRequests[0]?.messages[1]?.content).toContain(
+      "coverage may be partial",
+    );
+    expect(providerRequests[0]?.messages[1]?.content).toContain(
+      "Source: https://boardgamearena.com/gamepanel?game=yro",
+    );
     expect(providerRequests[0]?.messages.at(-1)?.content).toContain(
       "九名冒险者会怎样结束游戏？",
     );

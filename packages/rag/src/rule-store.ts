@@ -130,6 +130,22 @@ export class RuleStore {
     }));
   }
 
+  removeSource(sourceId: string): void {
+    this.#database.exec("BEGIN IMMEDIATE;");
+    try {
+      this.#database
+        .prepare("DELETE FROM rule_chunks_fts WHERE source_id = ?")
+        .run(sourceId);
+      this.#database
+        .prepare("DELETE FROM rule_sources WHERE id = ?")
+        .run(sourceId);
+      this.#database.exec("COMMIT;");
+    } catch (error) {
+      this.#database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
   listSources(gameSlug: string): RulesSource[] {
     const rows = this.#database
       .prepare(

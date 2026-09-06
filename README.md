@@ -139,20 +139,37 @@ Every recognized game starts in Generic Mode, even when no Mod exists. It can:
 - persist table-scoped Coach conversations in local SQLite;
 - answer rules questions and summarize safe visible context.
 
-Discovery keeps looking for richer sources after a BGA summary has already been indexed. Complete
-PDF rulebooks are placed before summaries in the Coach rule bundle. If no usable source can be
+Discovery keeps looking for richer sources after a summary or PDF has already been indexed.
+Indexed PDFs are placed before summaries in the Coach rule bundle. If no usable source can be
 verified, the UI says **No rule source found.**
 
 ### Rulebook Discovery and PDF Fallback
 
-Automatic discovery is best-effort. It unwraps BGA outbound links, follows rule-related links from
-HTML pages, and accepts public HTTPS HTML and PDF sources. Redirects, document sizes, page counts,
-and link depth are bounded. External hosts are resolved before every fetch; loopback, private,
-link-local, reserved, and cloud-metadata addresses are rejected.
+Automatic discovery is best-effort. It follows BGA help and publisher links to the matching game,
+then looks for rulebooks, FAQs, errata, and player aids. Language-only document links and public
+Google Drive/Dropbox downloads are supported. It prefers the player's language, then English,
+and avoids downloading every translation of the same document. Navigation pages are excluded.
+The public BGA game page also bootstraps an anonymous request for its dynamically loaded rule
+catalogue. Only valid rule links for the matching game are used; temporary visitor cookies and the
+request token stay within that BGA request and are never persisted or forwarded to publishers.
+All indexed text is supplied to the Coach, including public abilities whose tooltip is closed;
+an indexed bundle is not a guarantee that every rule or expansion is covered.
+Different editions may appear in the same catalogue. The Coach must distinguish incompatible
+editions and state when the table's edition or a card's complete ability is still unknown.
+
+See the [six-game cold-cache audit](docs/rule-discovery-audit.md) for observed coverage and gaps.
+
+Each discovery pass has a 45-second budget, with bounded redirects, document sizes, page counts,
+and link depth. Previously attempted URLs have a five-minute cooldown; new visible links can
+still add sources. The discovery API reports indexed, unavailable, and non-extractable sources.
+External hosts are validated before each request and redirect, and connections use the validated
+addresses. Loopback, private, link-local, reserved, and cloud-metadata addresses are rejected.
+When a DNS proxy returns synthetic 198.18/15 addresses, the server resolves that public hostname
+through Cloudflare's HTTPS DNS endpoint, then validates and pins the result.
 
 Some sites, including BoardGameGeek file downloads, may require a signed-in browser or CAPTCHA.
 BGA AI Coach does not bypass those controls or copy browser cookies into the local server. Download
-the rulebook normally, then import the local PDF:
+the rulebook normally, then import the local PDF. Image-only PDFs need OCR before import:
 
 ```bash
 pnpm --filter @bga-ai-coach/server rules:import -- --game yro --file "C:\absolute\path\YRO_rulebook.pdf" --title "YRO Official English Rulebook" --language en --source-url https://boardgamegeek.com/filepage/283886/yro-rulebook

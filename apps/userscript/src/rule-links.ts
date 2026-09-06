@@ -1,7 +1,8 @@
 const RULE_LINK_PATTERN =
-  /\b(rulebook|rules?|gamehelp|filepage|download|how[ -]?to[ -]?play)\b|regles|reglas|regras|regel|regole|spielregel|livro de regras|遊び方|ルール|规则|規則|玩法|규칙/u;
+  /\b(rulebook|rules?|filepage|download|faq|errata|appendix|reference|player[ -]?aid|how[ -]?to[ -]?play)\b|gamehelp[a-z0-9]*|r[eè]gles|reglas|regras|regel|regole|spielregel|livro de regras|遊び方|ルール|规则|規則|玩法|규칙/u;
 
 export function isLikelyRuleLink(title: string, url: string): boolean {
+  if (!normalizeVisibleRuleUrl(url)) return false;
   const haystack = `${title} ${safeDecode(url)}`.toLocaleLowerCase();
   try {
     if (
@@ -18,6 +19,7 @@ export function isLikelyRuleLink(title: string, url: string): boolean {
 }
 
 export function normalizeVisibleRuleUrl(value: string): string | undefined {
+  if (value.trim().startsWith("#")) return undefined;
   let parsed: URL;
   try {
     const baseUrl =
@@ -40,7 +42,18 @@ export function normalizeVisibleRuleUrl(value: string): string | undefined {
     }
   }
 
-  if (parsed.protocol !== "https:") return undefined;
+  if (parsed.protocol === "http:") parsed.protocol = "https:";
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password)
+    return undefined;
+  if (
+    isBgaHost(parsed.hostname) &&
+    !(
+      /^\/Gamehelp[^/]+/i.test(parsed.pathname) ||
+      (parsed.pathname === "/gamepanel" && parsed.searchParams.has("game")) ||
+      parsed.pathname.toLowerCase().endsWith(".pdf")
+    )
+  )
+    return undefined;
   parsed.hash = "";
   return parsed.toString();
 }

@@ -13,6 +13,216 @@ afterEach(() => {
 });
 
 describe("rule source discovery", () => {
+  it("resumes untried translations after the per-pass limit instead of dropping them", async () => {
+    store = new RuleStore(":memory:");
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("gamepanel"))
+        return htmlResponse(
+          "<span id='game_id'>123</span><script>window.bgaConfig={requestToken:'anonymousToken123456'};</script>",
+        );
+      if (url.includes("gameDetails"))
+        return Response.json({
+          status: 1,
+          results: {
+            id: 123,
+            links: Array.from({ length: 6 }, (_, index) => ({
+              type: "rules",
+              status: "valid",
+              label: "Rules",
+              url: `https://publisher.example.com/translation-${index}.pdf`,
+            })),
+          },
+        });
+      if (url.endsWith("translation-5.pdf"))
+        return pdfResponse(
+          "Setup. Each player takes two workers and resolves one action per turn. ".repeat(
+            5,
+          ),
+        );
+      return new Response("Not found", { status: 404 });
+    });
+    const discovery = service(fetchImplementation);
+    const identity = { platform: "bga" as const, gameSlug: "sample" };
+    expect((await discovery.discover(identity)).status).toBe("not-found");
+    expect(
+      fetchImplementation.mock.calls.some(([url]) =>
+        String(url).endsWith("translation-5.pdf"),
+      ),
+    ).toBe(false);
+    const result = await discovery.discover(identity);
+    expect(result.source?.url).toBe(
+      "https://publisher.example.com/translation-5.pdf",
+    );
+    expect(
+      fetchImplementation.mock.calls.filter(([url]) =>
+        String(url).endsWith("translation-0.pdf"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("keeps anonymous BGA credentials out of external document requests and stored rules", async () => {
+    store = new RuleStore(":memory:");
+    const token = "anonymousToken123456";
+    const visitor = "visitor=anonymousCatalogSession";
+    const fetchImplementation = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      if (
+        url.hostname === "boardgamearena.com" &&
+        url.pathname === "/gamepanel"
+      ) {
+        expect(headers.get("cookie")).toBeNull();
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location: "https://en.boardgamearena.com/gamepanel?game=sample",
+            "set-cookie": `${visitor}; Domain=.boardgamearena.com; Secure; HttpOnly`,
+          },
+        });
+      }
+      if (url.pathname === "/gamepanel") {
+        expect(headers.get("cookie")).toBe(visitor);
+        return htmlResponse(
+          `<span id="game_id">123</span><script>window.bgaConfig={requestToken:'${token}'};</script>`,
+        );
+      }
+      if (url.pathname.endsWith("gameDetails.html")) {
+        expect(url.origin).toBe("https://en.boardgamearena.com");
+        expect(headers.get("cookie")).toBe(visitor);
+        expect(headers.get("x-request-token")).toBe(token);
+        expect(init?.redirect).toBe("error");
+        return Response.json({
+          status: 1,
+          results: {
+            id: 123,
+            links: [
+              {
+                type: "rules",
+                status: "valid",
+                label: "Rules",
+                url: "https://publisher.example.com/rules.pdf",
+              },
+            ],
+          },
+        });
+      }
+      expect(headers.get("cookie")).toBeNull();
+      expect(headers.get("x-request-token")).toBeNull();
+      if (url.hostname === "publisher.example.com")
+        return pdfResponse(
+          "Setup. Each player takes two workers and resolves one action per turn. ".repeat(
+            5,
+          ),
+        );
+      return new Response("Not found", { status: 404 });
+    });
+    const result = await service(fetchImplementation).discover({
+      platform: "bga",
+      gameSlug: "sample",
+    });
+    expect(result.source?.url).toBe("https://publisher.example.com/rules.pdf");
+    const indexed = JSON.stringify({
+      result,
+      sources: store.listSources("sample"),
+      chunks: store.listChunks("sample"),
+    });
+    expect(indexed).not.toContain(token);
+    expect(indexed).not.toContain(visitor);
+  });
+
+  it("tries the next translated rulebook when a PDF redirects to a product page", async () => {
+    store = new RuleStore(":memory:");
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("gamepanel"))
+        return htmlResponse(
+          `<span id="game_id">123</span><script>window.bgaConfig={requestToken:'anonymousToken123456'};</script>`,
+        );
+      if (url.includes("gameDetails"))
+        return Response.json({
+          status: 1,
+          results: {
+            id: 123,
+            links: [
+              {
+                type: "rules",
+                status: "valid",
+                label: "Rules",
+                url: "https://publisher.example.com/old.pdf",
+                lang: "en",
+              },
+              {
+                type: "rules",
+                status: "valid",
+                label: "Rules",
+                url: "https://publisher.example.com/fr.pdf",
+                lang: "fr",
+              },
+            ],
+          },
+        });
+      if (url.endsWith("old.pdf"))
+        return htmlResponse(
+          `<h1>Product</h1><p>${"Players use cards to gain points in this game. ".repeat(20)}</p>`,
+        );
+      if (url.endsWith("fr.pdf"))
+        return pdfResponse(
+          "Setup. Each player takes two workers and resolves one action per turn. ".repeat(
+            5,
+          ),
+        );
+      return new Response("Not found", { status: 404 });
+    });
+    const result = await service(fetchImplementation).discover({
+      platform: "bga",
+      gameSlug: "sample",
+    });
+    expect(store.listSources("sample").map((source) => source.url)).toEqual([
+      "https://publisher.example.com/fr.pdf",
+    ]);
+    expect(
+      result.attempts?.find((attempt) => attempt.url.endsWith("old.pdf"))
+        ?.status,
+    ).toBe("no-text");
+  });
+
+  it("requests HTML first and follows a mislabeled publisher page", async () => {
+    store = new RuleStore(":memory:");
+    const fetchImplementation = vi.fn<typeof fetch>(async (input, init) => {
+      expect(new Headers(init?.headers).get("accept")).toMatch(/^text\/html,/);
+      const url = String(input);
+      if (url.includes("gamepanel"))
+        return htmlResponse(
+          '<div id="thankyou"><a href="http://publisher.example.com/">Publisher</a></div>',
+        );
+      if (url === "https://publisher.example.com/")
+        return new Response(
+          '<!doctype html><html><body><a href="/products/sample-deluxe">Sample</a></body></html>',
+          { headers: { "content-type": "application/pdf; charset=utf-8" } },
+        );
+      if (url.endsWith("/products/sample-deluxe"))
+        return htmlResponse('<a href="/sample.pdf">Rulebook</a>');
+      if (url.endsWith("/sample.pdf"))
+        return pdfResponse(
+          "Setup. Players take turns placing a worker and gain victory points. ".repeat(
+            5,
+          ),
+        );
+      return new Response("Not found", { status: 404 });
+    });
+    const result = await service(fetchImplementation).discover({
+      platform: "bga",
+      gameSlug: "sample",
+    });
+    expect(result.source?.url).toBe("https://publisher.example.com/sample.pdf");
+    expect(
+      fetchImplementation.mock.calls.every(([url]) =>
+        String(url).startsWith("https:"),
+      ),
+    ).toBe(true);
+  });
+
   it("follows a rulebook link from BGA HTML and indexes the PDF", async () => {
     store = new RuleStore(":memory:");
     const fetchImplementation = vi.fn<typeof fetch>(async (input) => {
@@ -95,6 +305,40 @@ describe("rule source discovery", () => {
         .listChunks("sample")
         .some((chunk) => chunk.text.includes("frontline card")),
     ).toBe(true);
+  });
+
+  it("accepts a PDF download above the HTML limit with a generic binary content type", async () => {
+    store = new RuleStore(":memory:");
+    const pdf = makeMinimalPdf(
+      "Setup and clan abilities. Each player receives their clan board and follows its worker placement rules. ".repeat(
+        3,
+      ),
+    );
+    const bytes = new Uint8Array(3_100_000).fill(32);
+    bytes.set(pdf);
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) =>
+      String(input).includes("drive.google.com/uc?")
+        ? new Response(bytes.buffer, {
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-length": String(bytes.length),
+            },
+          })
+        : new Response("Not found", { status: 404 }),
+    );
+    const result = await service(fetchImplementation).discover(
+      { platform: "bga", gameSlug: "sample" },
+      {
+        ruleLinks: [
+          {
+            title: "Complete rulebook",
+            url: "https://drive.google.com/open?id=publicPdf123",
+          },
+        ],
+      },
+    );
+    expect(result.source?.type).toBe("official-pdf");
+    expect(store.listChunks("sample")[0]?.text).toContain("clan abilities");
   });
 
   it("consumes declared Mod sources and rejects private external addresses", async () => {
@@ -180,7 +424,31 @@ describe("rule source discovery", () => {
     expect(requested).toContain("https://rules.example.com/public.pdf");
   });
 
-  it("uses the cache once a complete PDF has been indexed", async () => {
+  it("revalidates redirect targets before fetching them", async () => {
+    store = new RuleStore(":memory:");
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) =>
+      String(input) === "https://rules.example.com/redirect.pdf"
+        ? new Response(null, {
+            status: 302,
+            headers: { location: "https://127.0.0.1/private.pdf" },
+          })
+        : new Response("Not found", { status: 404 }),
+    );
+    await service(fetchImplementation).discover(
+      { platform: "bga", gameSlug: "sample" },
+      {
+        ruleLinks: [
+          { title: "Rules", url: "https://rules.example.com/redirect.pdf" },
+        ],
+      },
+    );
+    expect(
+      fetchImplementation.mock.calls.map(([url]) => String(url)),
+    ).not.toContain("https://127.0.0.1/private.pdf");
+    expect(store.status("sample").chunkCount).toBe(0);
+  });
+
+  it("still discovers supplemental sources when a PDF has been indexed", async () => {
     store = new RuleStore(":memory:");
     const source: RulesSource = {
       id: "sample-complete-pdf",
@@ -198,17 +466,180 @@ describe("rule source discovery", () => {
         text: "Complete setup and gameplay rules are already available.",
       },
     ]);
-    const fetchImplementation = vi.fn<typeof fetch>();
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) =>
+      String(input) === "https://rules.example.com/appendix.pdf"
+        ? pdfResponse(
+            "Clan abilities. The second clan begins with three workers and pays for their placement. ".repeat(
+              3,
+            ),
+          )
+        : new Response("Not found", { status: 404 }),
+    );
     const discovery = service(fetchImplementation);
 
-    const result = await discovery.discover({
-      platform: "bga",
+    const identity = {
+      platform: "bga" as const,
       gameSlug: "sample",
+    };
+    const result = await discovery.discover(identity, {
+      ruleLinks: [
+        {
+          title: "Clan appendix",
+          url: "https://rules.example.com/appendix.pdf",
+        },
+      ],
     });
 
-    expect(result.status).toBe("cached");
-    expect(result.source?.id).toBe(source.id);
+    expect(result.status).toBe("indexed");
+    expect(
+      store
+        .listChunks("sample")
+        .some((chunk) => chunk.text.includes("three workers")),
+    ).toBe(true);
+    fetchImplementation.mockClear();
+    await discovery.discover(identity, {
+      ruleLinks: [
+        {
+          title: "Clan appendix",
+          url: "https://rules.example.com/appendix.pdf",
+        },
+      ],
+    });
     expect(fetchImplementation).not.toHaveBeenCalled();
+  });
+
+  it("discovers a new game's rulebook through its publisher without visible rule links", async () => {
+    store = new RuleStore(":memory:");
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("gamepanel"))
+        return htmlResponse(
+          `<div id="thankyou">Thanks to <a href="https://publisher.example.com/">Publisher</a></div>`,
+        );
+      if (url === "https://publisher.example.com/")
+        return htmlResponse(
+          `<nav><a href="/new-game/">New Game</a><a href="/unrelated-game/">Unrelated Game</a></nav>`,
+        );
+      if (url === "https://publisher.example.com/new-game/")
+        return htmlResponse(
+          `<main><a href="/new-game/rules/">Rules</a></main>`,
+        );
+      if (url === "https://publisher.example.com/new-game/rules/")
+        return htmlResponse(
+          `<main><h2>Rules</h2><a href="https://drive.google.com/open?id=publicRulebook123">English</a></main>`,
+        );
+      if (
+        url ===
+        "https://drive.google.com/uc?export=download&id=publicRulebook123"
+      )
+        return pdfResponse(
+          "Clan MacDonald can use workers as fishermen. Clan Fergusson begins with three workers and extra shipping. ".repeat(
+            3,
+          ),
+        );
+      return new Response("Not found", { status: 404 });
+    });
+    const result = await service(fetchImplementation).discover({
+      platform: "bga",
+      gameSlug: "newgame",
+    });
+    expect(result.status).toBe("indexed");
+    expect(
+      store
+        .listChunks("newgame")
+        .map((chunk) => chunk.text)
+        .join(" "),
+    ).toContain("Clan Fergusson");
+    expect(
+      fetchImplementation.mock.calls.map(([url]) => String(url)),
+    ).not.toContain("https://publisher.example.com/unrelated-game/");
+  });
+
+  it("rejects old clients' mislabeled BGA navigation instead of indexing it as rules", async () => {
+    store = new RuleStore(":memory:");
+    const fetchImplementation = vi.fn<typeof fetch>(async () =>
+      htmlResponse(
+        `<main><p>${"Play with players worldwide. No download needed. ".repeat(25)}</p></main>`,
+      ),
+    );
+    const result = await service(fetchImplementation).discover(
+      { platform: "bga", gameSlug: "sample" },
+      {
+        ruleLinks: [
+          { title: "Rules", url: "https://boardgamearena.com/" },
+          { title: "Rules", url: "https://boardgamearena.com/table?table=42" },
+          {
+            title: "Rules",
+            url: "https://boardgamearena.com/archive/replay/version/?table=42",
+          },
+        ],
+      },
+    );
+    expect(result.status).toBe("not-found");
+    expect(store.status("sample").chunkCount).toBe(0);
+    expect(
+      fetchImplementation.mock.calls.map(([url]) => String(url)),
+    ).not.toContain("https://boardgamearena.com/table?table=42");
+  });
+
+  it("removes legacy navigation cache entries while preserving manual rules", async () => {
+    store = new RuleStore(":memory:");
+    for (const id of ["auto:legacy", "manual:rules"]) {
+      store.indexSource(
+        {
+          id,
+          gameSlug: "sample",
+          type: id.startsWith("auto:") ? "bga-gamehelp" : "manual",
+          url: "https://boardgamearena.com/",
+        },
+        [
+          {
+            id: `${id}:chunk`,
+            gameSlug: "sample",
+            sourceId: id,
+            title: "Rules",
+            headingPath: [],
+            text: "User-supplied rules remain available.",
+          },
+        ],
+      );
+    }
+    await service(
+      async () => new Response("Not found", { status: 404 }),
+    ).discover({ platform: "bga", gameSlug: "sample" });
+    expect(store.listSources("sample").map((source) => source.id)).toEqual([
+      "manual:rules",
+    ]);
+    expect(store.listChunks("sample").map((chunk) => chunk.sourceId)).toEqual([
+      "manual:rules",
+    ]);
+  });
+
+  it("resumes unvisited rule links after the discovery time budget", async () => {
+    store = new RuleStore(":memory:");
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const fetchImplementation = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("gamepanel")) {
+        now = 46_000;
+        return htmlResponse(
+          `<main><a href="https://rules.example.com/deferred.pdf">Rulebook</a></main>`,
+        );
+      }
+      if (url.endsWith("deferred.pdf"))
+        return pdfResponse(
+          "Setup phase. Each player chooses a clan and receives its full starting resources. ".repeat(
+            3,
+          ),
+        );
+      return new Response("Not found", { status: 404 });
+    });
+    const discovery = service(fetchImplementation);
+    const identity = { platform: "bga" as const, gameSlug: "sample" };
+    expect((await discovery.discover(identity)).status).toBe("not-found");
+    expect((await discovery.discover(identity)).status).toBe("indexed");
+    expect(store.listChunks("sample")[0]?.text).toContain("starting resources");
   });
 });
 
