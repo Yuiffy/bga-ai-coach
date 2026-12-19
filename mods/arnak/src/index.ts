@@ -81,9 +81,9 @@ function parseVisibleArnakState(
   event?: GenericEvent,
 ): ParserResult<ArnakState> {
   const text = context.visiblePage.text ?? "";
-  const round = extractRound(text) ?? previous?.round;
-  const activePlayerName =
-    extractActivePlayer(text) ?? previous?.activePlayerName;
+  const segments = text.split(/[\r\n|]+/u).map((section) => section.trim());
+  const round = extractRound(segments);
+  const activePlayerName = extractActivePlayer(segments);
   const recentActions = [
     ...(previous?.recentActions ?? []),
     ...(event?.summary ? [event.summary] : []),
@@ -123,20 +123,34 @@ function parseVisibleArnakState(
   };
 }
 
-function extractRound(text: string): number | undefined {
-  const match = /(?:\bround\s*|第\s*)([1-5])(?:\s*(?:轮|回合))?/iu.exec(text);
-  const round = Number(match?.[1]);
-  return Number.isInteger(round) && round >= 1 && round <= 5
-    ? round
-    : undefined;
+function onlyUnambiguous<T>(candidates: T[]): T | undefined {
+  const distinct = [...new Set(candidates)];
+  return distinct.length === 1 ? distinct[0] : undefined;
 }
 
-function extractActivePlayer(text: string): string | undefined {
-  const match =
-    /(?:active player|current player|当前玩家)\s*[:：]\s*([^\n|]{1,80})/iu.exec(
-      text,
-    );
-  return match?.[1]?.trim();
+function extractRound(segments: string[]): number | undefined {
+  return onlyUnambiguous(
+    segments.flatMap((segment) => {
+      const match =
+        /^(?:Round\s*[:：]?\s*([1-5])|第\s*([1-5])\s*(?:轮|輪|回合))$/iu.exec(
+          segment,
+        );
+      return match ? [Number(match[1] ?? match[2])] : [];
+    }),
+  );
+}
+
+function extractActivePlayer(segments: string[]): string | undefined {
+  return onlyUnambiguous(
+    segments.flatMap((segment) => {
+      const match =
+        /^(?:active player|current player|当前玩家|當前玩家)\s*[:：]\s*(.{1,80})$/iu.exec(
+          segment,
+        );
+      const name = match?.[1]?.trim();
+      return name && name !== "-" && name !== "—" ? [name] : [];
+    }),
+  );
 }
 
 export default arnakMod;
