@@ -88,7 +88,8 @@ export const panelMarkup = `
         <h2>本地朗读</h2>
         <label class="toggle-label setting-toggle"><input class="read-aloud" type="checkbox" role="switch">自动朗读回复</label>
         <label class="field">系统本地声音<select class="voice-choice"><option value="">匹配教练语言</option></select></label>
-        <label class="field">语速 <output class="rate-value">1.0×</output><input class="voice-rate" type="range" min="0.6" max="1.6" step="0.1" value="1" aria-label="语速"></label>
+        <label class="field">语速 <output class="rate-value">1.0×</output><input class="voice-rate" type="range" min="0.6" max="2" step="0.1" value="1" aria-label="语速"></label>
+        <label class="field">朗读音量 <output class="volume-value">100%</output><input class="voice-volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="朗读音量"></label>
         <button class="test-voice" type="button"><span data-icon="voice"></span>试听</button>
         <h2>语音输入</h2>
         <p class="voice-capability"></p>
@@ -171,8 +172,8 @@ export const coachStyles = `
   .field { display: grid; gap: 7px; margin: 14px 0; font-size: 12px; color: #53675b; }
   .field select { height: 36px; }
   .setting-toggle { margin: 16px 0; }
-  .voice-rate { width: 100%; accent-color: #216348; }
-  .rate-value { color: #344a3c; }
+  .voice-rate, .voice-volume { width: 100%; accent-color: #216348; }
+  .rate-value, .volume-value { color: #344a3c; }
   .test-voice { display: flex; gap: 6px; align-items: center; padding: 6px 12px; }
   .install-language { padding: 5px 10px; font-size: 12px; }
   .rule-source { border-bottom: 1px solid #e1e7e2; padding: 11px 0; }

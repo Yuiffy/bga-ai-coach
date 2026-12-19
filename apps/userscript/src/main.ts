@@ -1135,6 +1135,7 @@ function bindCompanionControls(): void {
     [".language", "language"],
     [".voice-choice", "voice"],
     [".voice-rate", "rate"],
+    [".voice-volume", "volume"],
   ] as const;
   for (const [selector, key] of preferenceControls) {
     const control = element<HTMLInputElement>(selector);
@@ -1142,7 +1143,7 @@ function bindCompanionControls(): void {
     control.addEventListener("change", () => {
       Object.assign(preferences, {
         [key]:
-          key === "interval" || key === "rate"
+          key === "interval" || key === "rate" || key === "volume"
             ? Number(control.value)
             : control.value,
       });
@@ -1153,8 +1154,24 @@ function bindCompanionControls(): void {
         refreshVoices();
       }
       element(".rate-value").textContent = `${preferences.rate.toFixed(1)}×`;
+      element(".volume-value").textContent =
+        `${Math.round(preferences.volume * 100)}%`;
     });
   }
+  element<HTMLInputElement>(".voice-rate").addEventListener(
+    "input",
+    (event) => {
+      element(".rate-value").textContent =
+        `${Number((event.currentTarget as HTMLInputElement).value).toFixed(1)}×`;
+    },
+  );
+  element<HTMLInputElement>(".voice-volume").addEventListener(
+    "input",
+    (event) => {
+      element(".volume-value").textContent =
+        `${Math.round(Number((event.currentTarget as HTMLInputElement).value) * 100)}%`;
+    },
+  );
   for (const [selector, key] of [
     [".read-aloud", "readAloud"],
     [".online-recognition", "onlineRecognition"],
@@ -1169,6 +1186,8 @@ function bindCompanionControls(): void {
     });
   }
   element(".rate-value").textContent = `${preferences.rate.toFixed(1)}×`;
+  element(".volume-value").textContent =
+    `${Math.round(preferences.volume * 100)}%`;
   element(".test-voice").addEventListener("click", () =>
     voice.speak(
       preferences.language.startsWith("zh")

@@ -119,6 +119,7 @@ export class CoachVoice {
       utterance.voice = voice;
       utterance.lang = voice.lang;
       utterance.rate = preferences.rate;
+      utterance.volume = preferences.volume;
       utterance.onend = next;
       utterance.onerror = (event) => {
         if (generation !== this.#speechGeneration) return;

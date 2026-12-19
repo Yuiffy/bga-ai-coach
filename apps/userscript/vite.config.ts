@@ -19,6 +19,8 @@ const metadata = `// ==UserScript==
 // @description  Local-first rules tutor and learning assistant for Board Game Arena.
 // @author       BGA AI Coach contributors
 // @license      MIT
+// @updateURL    http://127.0.0.1:43127/userscript/bga-ai-coach.user.js
+// @downloadURL  http://127.0.0.1:43127/userscript/bga-ai-coach.user.js
 // @match        https://boardgamearena.com/*
 // @match        https://*.boardgamearena.com/*
 // @grant        GM.xmlHttpRequest

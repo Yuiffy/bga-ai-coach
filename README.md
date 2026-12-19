@@ -103,6 +103,21 @@ Development services:
 The API binds to loopback only by default. Change `BGA_COACH_HOST` only when you understand that
 doing so can expose local session data and provider credentials.
 
+### Keep the local API running with PM2
+
+PM2 runs only the backend as one process. It does not keep the DevTools or userscript development
+watchers running.
+
+```bash
+pm2 start ecosystem.config.cjs
+pm2 save
+```
+
+PM2 runs the TypeScript entry point without file watching, so a build is not required. The
+configuration uses one process, caps the Node.js heap at 256 MB, and restarts the API if its
+process memory exceeds 320 MB. Use `pm2 status bga-ai-coach-server` to check it and
+`pm2 restart bga-ai-coach-server` to restart it.
+
 ## Userscript Installation
 
 1. Install Tampermonkey or another compatible userscript manager.

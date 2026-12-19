@@ -5,6 +5,7 @@ export interface CoachPreferences {
   readAloud: boolean;
   voice: string;
   rate: number;
+  volume: number;
   language: string;
   onlineRecognition: boolean;
 }
@@ -17,6 +18,7 @@ export const DEFAULT_PREFERENCES: CoachPreferences = {
   readAloud: false,
   voice: "",
   rate: 1,
+  volume: 1,
   language: "zh-CN",
   onlineRecognition: false,
 };
@@ -35,8 +37,14 @@ export function loadPreferences(): CoachPreferences {
       readAloud: value.readAloud === true,
       voice: typeof value.voice === "string" ? value.voice.slice(0, 300) : "",
       rate:
-        typeof value.rate === "number" && value.rate >= 0.6 && value.rate <= 1.6
+        typeof value.rate === "number" && value.rate >= 0.6 && value.rate <= 2
           ? value.rate
+          : 1,
+      volume:
+        typeof value.volume === "number" &&
+        value.volume >= 0 &&
+        value.volume <= 1
+          ? value.volume
           : 1,
       language: ["zh-CN", "zh-TW", "en-US", "ja-JP"].includes(value.language)
         ? value.language
